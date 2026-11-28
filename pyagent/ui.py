@@ -652,6 +652,9 @@ class PyAgentApp(App):
             "- `/model` — show the current model and usage\n"
             "- `/model list` — list models from the current endpoint, if supported\n"
             "- `/model <name>` — override the current profile's model for this session\n"
+            "- `/generation` — show effective generation parameters and their sources\n"
+            "- `/generation set <key> <value>` — set a generation session override (e.g. `/generation set temperature 0.2`)\n"
+            "- `/generation unset <key>` / `/generation clear` — remove session overrides\n"
             "\n"
             "Context and prompts\n"
             "- `/context` — show loaded user-global and project instruction sources and context-window usage\n"
@@ -803,6 +806,8 @@ class PyAgentApp(App):
             )
         elif command == "/max_iterations":
             blocked = True
+        elif command == "/generation":
+            blocked = bool(args)
         elif command == "/skills":
             blocked = bool(args) and args[0].lower() in {"load", "unload"}
         elif command == "/tools":
@@ -830,6 +835,7 @@ class PyAgentApp(App):
             "/profiles",
             "/profile",
             "/model",
+            "/generation",
             "/status",
             "/max_iterations",
             "/cwd",

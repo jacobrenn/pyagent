@@ -33,6 +33,7 @@ interface AgentDraft {
   tools: string[];
   capabilities: string;
   labels: string;
+  generation: string;
 }
 
 function blankDraft(): AgentDraft {
@@ -49,6 +50,7 @@ function blankDraft(): AgentDraft {
     tools: [],
     capabilities: "",
     labels: "{}",
+    generation: "",
   };
 }
 
@@ -66,6 +68,7 @@ function draftForAgent(agent: AgentDefinition): AgentDraft {
     tools: [...(agent.tools ?? [])],
     capabilities: agent.capabilities.join(", "),
     labels: JSON.stringify(agent.labels, null, 2),
+    generation: agent.generation ? JSON.stringify(agent.generation, null, 2) : "",
   };
 }
 
@@ -78,6 +81,16 @@ function parseLabels(value: string): Record<string, string> {
     throw new Error("Every label value must be a string.");
   }
   return parsed as Record<string, string>;
+}
+
+function parseGeneration(value: string): Record<string, unknown> | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed: unknown = JSON.parse(trimmed);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Generation parameters must be a JSON object.");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function parseMaxIterations(value: string): number | null {
@@ -208,6 +221,7 @@ export function AgentsPage({
     max_iterations: parseMaxIterations(draft.maxIterations),
     labels: parseLabels(draft.labels),
     capabilities: commaList(draft.capabilities),
+    generation: parseGeneration(draft.generation),
   });
 
   const save = async () => {
@@ -497,6 +511,16 @@ export function AgentsPage({
                       value={draft.labels}
                       onInput={(event) => updateDraft("labels", event.currentTarget.value)}
                       spellcheck={false}
+                    />
+                  </label>
+                  <label>
+                    <span>Generation parameters <small>JSON object; blank inherits the profile</small></span>
+                    <textarea
+                      rows={5}
+                      value={draft.generation}
+                      onInput={(event) => updateDraft("generation", event.currentTarget.value)}
+                      spellcheck={false}
+                      placeholder={'{"temperature": 0.2, "max_tokens": 2048}'}
                     />
                   </label>
                 </div>

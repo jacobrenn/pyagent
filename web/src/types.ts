@@ -19,6 +19,7 @@ export interface Profile {
   headers: Record<string, string>;
   redacted_headers: string[];
   httpx_kwargs: Record<string, unknown>;
+  generation: Record<string, unknown>;
   is_default: boolean;
 }
 
@@ -119,6 +120,7 @@ export interface AgentDefinition {
   max_iterations: number | null;
   labels: Record<string, string>;
   capabilities: string[];
+  generation: Record<string, unknown> | null;
 }
 
 export interface AgentsResponse {

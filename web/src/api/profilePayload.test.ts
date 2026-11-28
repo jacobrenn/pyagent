@@ -16,6 +16,7 @@ const profile: Profile = {
   headers: { "X-Project": "PyAgent" },
   redacted_headers: ["Authorization"],
   httpx_kwargs: { verify: false },
+  generation: { temperature: 0.2 },
   is_default: false,
 };
 
@@ -29,10 +30,12 @@ const draft: ProfileDraft = {
   apiKeyEnv: profile.api_key_env ?? "",
   headers: profile.headers,
   httpxKwargs: profile.httpx_kwargs,
+  generation: profile.generation ?? {},
   makeDefault: false,
   clearInlineKey: false,
   replaceHeaders: false,
   replaceTransport: false,
+  replaceGeneration: false,
 };
 
 describe("buildProfileUpdatePayload", () => {
@@ -42,6 +45,7 @@ describe("buildProfileUpdatePayload", () => {
     expect(payload).not.toHaveProperty("api_key_env");
     expect(payload).not.toHaveProperty("headers");
     expect(payload).not.toHaveProperty("httpx_kwargs");
+    expect(payload).not.toHaveProperty("generation");
   });
 
   it("clears credentials only when requested", () => {
@@ -59,12 +63,15 @@ describe("buildProfileUpdatePayload", () => {
         ...draft,
         replaceHeaders: true,
         replaceTransport: true,
+        replaceGeneration: true,
         headers: { "X-New": "yes" },
         httpxKwargs: { verify: true },
+        generation: { temperature: 0.7, top_p: null },
       },
       profile,
     );
     expect(payload.headers).toEqual({ "X-New": "yes" });
     expect(payload.httpx_kwargs).toEqual({ verify: true });
+    expect(payload.generation).toEqual({ temperature: 0.7, top_p: null });
   });
 });

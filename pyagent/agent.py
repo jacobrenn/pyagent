@@ -25,6 +25,14 @@ from .external_tools import (
     discover_external_tools,
 )
 from .llm_client import build_chat_client
+from .generation import (
+    KNOWN_GENERATION_KEYS,
+    ResolvedGeneration,
+    backend_for,
+    merge_generation,
+    normalize_generation,
+    resolve_generation,
+)
 from .model_profiles import ModelProfile, ProfileStore, load_profile_store, save_profile_store, update_profile_store
 from .tools import ToolRegistry, create_default_tool_registry
 from .run_logging import RunLog, report_warning
@@ -63,8 +71,18 @@ class Agent:
         allowed_tools: list[str] | tuple[str, ...] | None = None,
         workspace: str | Path | None = None,
         restrict_workspace: bool = False,
+        generation: dict[str, Any] | None = None,
     ):
         self.config = config or AppConfig.from_env()
+        # Generation parameters come from three layered sources (see
+        # pyagent/generation.py): the model profile, the agent definition
+        # (``generation`` ctor argument), and a per-session override layer set
+        # via set_generation(). ``None`` here means "inherit the profile".
+        self._definition_generation = normalize_generation(
+            generation, source="agent generation")
+        self._session_generation: dict[str, Any] = {}
+        self.effective_generation: ResolvedGeneration | None = None
+        self.generation_warnings: list[str] = []
         self.logging_enabled = self.config.logging_enabled
         self.logging_error: str | None = None
         self.run_id: str | None = None
@@ -352,8 +370,18 @@ class Agent:
         profile = self.profile_store.get(self.active_profile_name)
         if self.model_override:
             profile = replace(profile, model=self.model_override)
+        backend = backend_for(profile.resolved_provider(),
+                              profile.resolved_api_mode())
+        effective = resolve_generation(
+            profile=profile.generation,
+            definition=self._definition_generation,
+            session=self._session_generation,
+            backend=backend,
+        )
+        self.effective_generation = effective
+        self.generation_warnings = list(effective.warnings)
         self.client = build_chat_client(
-            profile, timeout=self.config.request_timeout)
+            profile, timeout=self.config.request_timeout, generation=effective)
 
     def current_profile(self) -> ModelProfile:
         return self.client.profile
@@ -391,6 +419,70 @@ class Agent:
         self.model_override = model.strip()
         self._rebuild_client()
         self._emit_model_select(source="override")
+
+    def set_generation(self, deltas: dict[str, Any] | None) -> ResolvedGeneration:
+        """Apply per-session generation overrides.
+
+        ``deltas`` may contain ``null`` values to unset a session-set key
+        (falling back to the agent-definition/profile layers below).
+        """
+        layer = normalize_generation(
+            deltas, source="session generation", allow_nulls=True)
+        merged, _ = merge_generation(
+            ("session", self._session_generation), ("session", layer))
+        self._session_generation = merged
+        self._rebuild_client()
+        assert self.effective_generation is not None
+        return self.effective_generation
+
+    def clear_generation(self, keys: list[str] | None = None) -> ResolvedGeneration:
+        """Clear session generation overrides (all, or the named keys)."""
+        if keys is None:
+            self._session_generation = {}
+        else:
+            delta: dict[str, Any] = {}
+            for raw_key in keys:
+                key = raw_key.strip()
+                if key.startswith("extra."):
+                    extra_key = key[len("extra."):].strip()
+                    if not extra_key:
+                        raise ValueError(
+                            "Usage: /generation clear extra.<key>")
+                    delta.setdefault("extra", {})[extra_key] = None
+                    continue
+                if key not in KNOWN_GENERATION_KEYS:
+                    known = ", ".join(KNOWN_GENERATION_KEYS)
+                    raise ValueError(
+                        f"Unknown generation key '{key}'. Supported keys: {known}, or extra.<key>.")
+                delta[key] = None
+            merged, _ = merge_generation(
+                ("session", self._session_generation), ("session", delta))
+            self._session_generation = merged
+        self._rebuild_client()
+        assert self.effective_generation is not None
+        return self.effective_generation
+
+    def current_generation(self) -> dict[str, Any]:
+        """Return the layered generation state for display and APIs."""
+        profile = self.profile_store.get(self.active_profile_name)
+        effective = self.effective_generation or resolve_generation(
+            profile=profile.generation,
+            definition=self._definition_generation,
+            session=self._session_generation,
+            backend=backend_for(profile.resolved_provider(),
+                                profile.resolved_api_mode()),
+        )
+        return {
+            "backend": effective.backend,
+            "values": dict(effective.values),
+            "sources": dict(effective.sources),
+            "warnings": list(effective.warnings),
+            "layers": {
+                "profile": dict(profile.generation),
+                "agent": dict(self._definition_generation),
+                "session": dict(self._session_generation),
+            },
+        }
 
     def set_tools_enabled(self, enabled: bool) -> None:
         self.config.tools_enabled = enabled
@@ -489,8 +581,22 @@ class Agent:
             model_override = (self.config.compaction_model or "").strip()
             if model_override:
                 profile = replace(profile, model=model_override)
+            base = self.effective_generation
+            backend = base.backend if base is not None else backend_for(
+                profile.resolved_provider(), profile.resolved_api_mode())
+            values = dict(base.values) if base is not None else {}
+            # Summarization is a machine task: default to temperature 0,
+            # overridable by any explicitly configured temperature.
+            values.setdefault("temperature", 0.0)
+            compaction_generation = ResolvedGeneration(
+                backend=backend,
+                values=values,
+                warnings=(),
+                sources=dict(base.sources) if base is not None else {},
+            )
             self._compaction_client = build_chat_client(
-                profile, timeout=self.config.request_timeout)
+                profile, timeout=self.config.request_timeout,
+                generation=compaction_generation)
         return self._compaction_client
 
     def _compaction_complete(self, system: str, user: str) -> str:

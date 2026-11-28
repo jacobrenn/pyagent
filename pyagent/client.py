@@ -58,6 +58,7 @@ class RunResponse:
     parent_run_id: str | None = field(default=None, kw_only=True)
     log_saved: bool = field(default=False, kw_only=True)
     warnings: list[str] = field(default_factory=list, kw_only=True)
+    generation: dict[str, Any] = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(slots=True)
@@ -193,6 +194,7 @@ class PyAgentClient:
         cwd: str | None = None,
         skills: list[str] | None = None,
         resume_from_run_id: str | None = None,
+        generation: dict | None = None,
     ) -> RunResponse:
         """Run a single agent turn and return the final response.
 
@@ -217,6 +219,9 @@ class PyAgentClient:
             resume_from_run_id: Saved checkpoint UUID, instead of messages/skills.
                 Requires the server's PYAGENT_SESSION_API opt-in. The client
                 checks capabilities before sending a resume request.
+            generation: Optional per-run generation (sampling) overrides, e.g.
+                ``{"temperature": 0.2}``. ``null`` values unset a session-set key;
+                unspecified keys fall back to the agent definition and profile.
 
         Returns:
             A :class:`RunResponse` containing the assistant response, selected
@@ -234,6 +239,8 @@ class PyAgentClient:
             "cwd": cwd,
             "skills": list(skills or []),
         }
+        if generation is not None:
+            payload["generation"] = generation
         payload = _checkpoint_payload(
             payload, resume_from_run_id, messages, skills)
         self._check_resume_support(resume_from_run_id)
@@ -255,6 +262,7 @@ class PyAgentClient:
                 messages=data["messages"],
                 context_files=[str(item)
                                for item in data.get("context_files", [])],
+                generation=dict(data.get("generation") or {}),
             )
         except KeyError as exc:
             raise PyAgentClientError(
@@ -272,6 +280,7 @@ class PyAgentClient:
         skills: list[str] | None = None,
         resume_from_run_id: str | None = None,
         include_debug: bool = False,
+        generation: dict | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream a turn using caller history or an explicit saved checkpoint."""
         payload = {
@@ -282,6 +291,8 @@ class PyAgentClient:
             "cwd": cwd,
             "skills": list(skills or []),
         }
+        if generation is not None:
+            payload["generation"] = generation
         payload = _checkpoint_payload(
             payload, resume_from_run_id, messages, skills)
         self._check_resume_support(resume_from_run_id)
@@ -450,6 +461,7 @@ class PyAgentClient:
         revision: int | None = None,
         cwd: str | None = None,
         resume_from_run_id: str | None = None,
+        generation: dict | None = None,
     ) -> AgentRunResponse:
         """Run a named agent, optionally resuming its saved, pinned revision.
 
@@ -462,6 +474,8 @@ class PyAgentClient:
             "revision": revision,
             "cwd": cwd,
         }
+        if generation is not None:
+            payload["generation"] = generation
         payload = _checkpoint_payload(payload, resume_from_run_id, messages)
         self._check_resume_support(resume_from_run_id)
         data = self._request_json(
@@ -487,6 +501,7 @@ class PyAgentClient:
                                for item in data.get("context_files", [])],
                 agent=str(data["agent"]),
                 revision=int(data["revision"]),
+                generation=dict(data.get("generation") or {}),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise PyAgentClientError(
@@ -503,6 +518,7 @@ class PyAgentClient:
         cwd: str | None = None,
         resume_from_run_id: str | None = None,
         include_debug: bool = False,
+        generation: dict | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream one turn from a stored agent-definition revision."""
         payload = {
@@ -511,6 +527,8 @@ class PyAgentClient:
             "revision": revision,
             "cwd": cwd,
         }
+        if generation is not None:
+            payload["generation"] = generation
         payload = _checkpoint_payload(payload, resume_from_run_id, messages)
         self._check_resume_support(resume_from_run_id)
         path = self._path_with_name("/agents", name, "/run/stream")

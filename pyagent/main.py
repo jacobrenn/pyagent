@@ -91,6 +91,7 @@ def build_agent_for_request(
     model: str | None = None,
     cwd: str | None = None,
     skills: list[str] | None = None,
+    generation: dict | None = None,
 ) -> Agent:
     base_cwd = cwd or os.getcwd()
     validated_skills = _validate_skills(skills or [], cwd=base_cwd)
@@ -106,6 +107,8 @@ def build_agent_for_request(
         project_context_files=project_context_files,
         workspace=base_cwd,
     )
+    if generation:
+        agent.set_generation(generation)
     agent.run_metadata["skills"] = validated_skills
     return agent
 
@@ -285,6 +288,14 @@ def _handle_sessions_command(args: argparse.Namespace) -> Result:
         )
     restored = restore_session(
         args.run_id, store=store, profile=args.profile, model=args.model, cwd=args.cwd)
+    if getattr(args, "generation", None) is not None:
+        try:
+            restored.agent.set_generation(
+                _parse_generation_arg(args.generation, allow_nulls=True))
+        except ValueError as exc:
+            restored.agent.close(reason="resume_failed")
+            raise CliError(str(exc), code="usage_error",
+                           exit_code=EXIT_USAGE) from exc
     if args.prompt is None:
         # Interactive TUI; not part of the JSON contract.
         from .ui import PyAgentApp
@@ -370,6 +381,8 @@ def _agent_changes_from_args(args: argparse.Namespace, *, creating: bool) -> dic
         changes["capabilities"] = args.capability
     if getattr(args, "label", None) is not None:
         changes["labels"] = _parse_agent_labels(args.label)
+    if getattr(args, "generation", None) is not None:
+        changes["generation"] = _parse_generation_arg(args.generation)
 
     # --clear-* flags (update only)
     clear_map = {
@@ -379,6 +392,7 @@ def _agent_changes_from_args(args: argparse.Namespace, *, creating: bool) -> dic
         "clear_workspace": "workspace",
         "clear_max_iterations": "max_iterations",
         "clear_description": "description",
+        "clear_generation": "generation",
     }
     for flag, field in clear_map.items():
         if getattr(args, flag, False):
@@ -521,6 +535,14 @@ def _handle_agents_command(args: argparse.Namespace) -> Result | None:
                 revision=args.revision,
                 cwd=args.cwd,
             )
+            if getattr(args, "generation", None) is not None:
+                try:
+                    agent.set_generation(
+                        _parse_generation_arg(args.generation, allow_nulls=True))
+                except ValueError as exc:
+                    agent.close(reason="cli_run_failed")
+                    raise CliError(str(exc), code="usage_error",
+                                   exit_code=EXIT_USAGE) from exc
             try:
                 code, summary = run_and_report(
                     agent,
@@ -908,6 +930,9 @@ def _profile_human(profile: dict[str, Any]) -> str:
     if profile.get("httpx_kwargs"):
         lines.append(
             f"httpx_kwargs:  {json.dumps(profile['httpx_kwargs'], sort_keys=True)}")
+    if profile.get("generation"):
+        lines.append(
+            f"Generation:    {json.dumps(profile['generation'], sort_keys=True)}")
     return "\n".join(lines)
 
 
@@ -947,6 +972,17 @@ def _parse_json_object(raw: str, flag: str) -> dict[str, Any]:
         raise CliError(f"{flag} must be a JSON object.",
                        code="usage_error", exit_code=EXIT_USAGE)
     return value
+
+
+def _parse_generation_arg(raw: str, *, allow_nulls: bool = False) -> dict[str, Any]:
+    value = _parse_json_object(raw, "--generation")
+    from .generation import GenerationError, normalize_generation
+    try:
+        return normalize_generation(value, source="--generation",
+                                    allow_nulls=allow_nulls)
+    except GenerationError as exc:
+        raise CliError(str(exc), code="usage_error",
+                       exit_code=EXIT_USAGE) from exc
 
 
 def _handle_profiles_command(args: argparse.Namespace) -> Result:
@@ -1006,6 +1042,10 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
         headers = _parse_headers(args.header)
         httpx_kwargs = _parse_json_object(
             args.httpx_kwargs, "--httpx-kwargs") if args.httpx_kwargs else {}
+        generation = (
+            _parse_generation_arg(args.generation) if getattr(
+                args, "generation", None) else {}
+        )
         try:
             base_url = args.base_url or default_base_url_for_provider(
                 args.provider)
@@ -1019,6 +1059,7 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
                 api_key_env=args.api_key_env,
                 headers=headers,
                 httpx_kwargs=httpx_kwargs,
+                generation=generation,
             )
             profile = normalize_model_profile(profile)
         except ValueError as exc:
@@ -1052,6 +1093,7 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
             "api_key_env": current.api_key_env,
             "headers": dict(current.headers),
             "httpx_kwargs": dict(current.httpx_kwargs),
+            "generation": dict(current.generation),
         }
         for field_name in ("provider", "model", "base_url", "api_mode", "api_key", "api_key_env"):
             value = getattr(args, field_name, None)
@@ -1062,6 +1104,17 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
         if args.httpx_kwargs is not None:
             values["httpx_kwargs"] = _parse_json_object(
                 args.httpx_kwargs, "--httpx-kwargs")
+        if getattr(args, "generation", None) is not None:
+            from .generation import merge_generation
+            raw = _parse_json_object(args.generation, "--generation")
+            if raw == {}:
+                values["generation"] = {}
+            else:
+                delta = _parse_generation_arg(
+                    args.generation, allow_nulls=True)
+                merged_generation, _ = merge_generation(
+                    ("profile", values["generation"]), ("profile", delta))
+                values["generation"] = merged_generation
         if getattr(args, "clear_api_key", False):
             values["api_key"] = None
         if getattr(args, "clear_api_key_env", False):
@@ -1070,6 +1123,8 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
             values["headers"] = {}
         if getattr(args, "clear_httpx_kwargs", False):
             values["httpx_kwargs"] = {}
+        if getattr(args, "clear_generation", False):
+            values["generation"] = {}
         try:
             profile = normalize_model_profile(
                 ModelProfile(name=name, **values))
@@ -1844,6 +1899,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cwd", help="Working directory for the agent (default: current directory)")
     parser.add_argument("--prompt", type=str,
                         help="Single prompt to run and exit")
+    parser.add_argument(
+        "--generation",
+        help="Per-run generation (sampling) overrides as a JSON object; supported only with --prompt. "
+             "Example: '{\"temperature\": 0.2, \"max_tokens\": 2048}'. "
+             "Keys: temperature, top_p, top_k, max_tokens (-1 = unlimited), seed, "
+             "frequency_penalty, presence_penalty, stop, extra. null unsets a key.",
+    )
     _add_run_flags(parser)
 
     subparsers = parser.add_subparsers(dest="command")
@@ -1886,6 +1948,9 @@ def _build_parser() -> argparse.ArgumentParser:
     resume_parser.add_argument(
         "--model", default=argparse.SUPPRESS, help="Ad hoc model override")
     resume_parser.add_argument("--cwd", help="Ad hoc replacement workspace")
+    resume_parser.add_argument(
+        "--generation", default=argparse.SUPPRESS,
+        help="Ad hoc generation overrides (JSON object); null unsets a key")
     _add_run_flags(resume_parser)
 
     # --- serve / web ---
@@ -1970,6 +2035,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--httpx-kwargs", "--httpx_kwargs", dest="httpx_kwargs",
         help="JSON object of extra httpx client kwargs")
     create_parser.add_argument(
+        "--generation",
+        help="Generation (sampling) defaults for this profile as a JSON object, "
+             "e.g. '{\"temperature\": 0.2}'. Keys: temperature, top_p, top_k, "
+             "max_tokens (-1 = unlimited), seed, frequency_penalty, presence_penalty, "
+             "stop, extra.")
+    create_parser.add_argument(
         "--default", dest="make_default", action="store_true",
         help="Make the new profile the default")
 
@@ -1992,6 +2063,12 @@ def _build_parser() -> argparse.ArgumentParser:
     update_parser.add_argument(
         "--httpx-kwargs", "--httpx_kwargs", dest="httpx_kwargs",
         help="JSON object of extra httpx client kwargs (replaces existing)")
+    update_parser.add_argument(
+        "--generation",
+        help="JSON object of generation overrides to merge into the stored object "
+             "(per-key null deletes a key)")
+    update_parser.add_argument("--clear-generation", action="store_true",
+                               help="Remove all generation defaults from the profile")
     update_parser.add_argument("--clear-api-key", action="store_true",
                                help="Remove the inline API key")
     update_parser.add_argument("--clear-api-key-env", action="store_true",
@@ -2154,6 +2231,10 @@ def _build_parser() -> argparse.ArgumentParser:
         agent_parser.add_argument(
             "--label", action="append", metavar="KEY=VALUE")
         agent_parser.add_argument("--capability", action="append")
+        agent_parser.add_argument(
+            "--generation",
+            help="JSON object of generation (sampling) parameters for this agent, "
+                 "e.g. '{\"temperature\": 0.2}'. Replaces the stored generation object on update.")
 
     def add_agent_clear_fields(agent_parser: argparse.ArgumentParser) -> None:
         agent_parser.add_argument("--clear-description", action="store_true",
@@ -2176,6 +2257,8 @@ def _build_parser() -> argparse.ArgumentParser:
                                   help="Clear all capabilities")
         agent_parser.add_argument("--clear-labels", action="store_true",
                                   help="Clear all labels")
+        agent_parser.add_argument("--clear-generation", action="store_true",
+                                  help="Clear the agent generation overrides (inherit profile)")
 
     agent_create = agents_subparsers.add_parser(
         "create", help="Create an agent definition", parents=[common])
@@ -2204,6 +2287,10 @@ def _build_parser() -> argparse.ArgumentParser:
     agent_run.add_argument("message")
     agent_run.add_argument("--revision", type=int)
     agent_run.add_argument("--cwd")
+    agent_run.add_argument(
+        "--generation",
+        help="Per-run generation overrides as a JSON object (null unsets a key), e.g. '{\"temperature\": 0.1}'",
+    )
     _add_run_flags(agent_run)
 
     agent_chat = agents_subparsers.add_parser(
@@ -2440,12 +2527,18 @@ def _dispatch(args: argparse.Namespace) -> Result | None:
     # Top-level single-shot / interactive mode
     if args.prompt is not None:
         parsed_skills = _parse_skills_arg(args.skills)
+        parsed_generation = (
+            _parse_generation_arg(args.generation, allow_nulls=True)
+            if getattr(args, "generation", None)
+            else None
+        )
         try:
             agent = build_agent_for_request(
                 profile=args.profile,
                 model=args.model,
                 cwd=args.cwd,
                 skills=parsed_skills,
+                generation=parsed_generation,
             )
         except CliError:
             raise
@@ -2489,6 +2582,9 @@ def main(argv: list[str] | None = None) -> None:
     # --skills only makes sense with --prompt
     if getattr(args, "skills", None) and getattr(args, "prompt", None) is None and args.command is None:
         note("--skills is currently supported only with --prompt")
+        raise SystemExit(EXIT_USAGE)
+    if getattr(args, "generation", None) and getattr(args, "prompt", None) is None and args.command is None:
+        note("--generation is currently supported only with --prompt")
         raise SystemExit(EXIT_USAGE)
 
     command_name = _command_name(args)

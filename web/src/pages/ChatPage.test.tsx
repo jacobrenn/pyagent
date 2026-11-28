@@ -28,7 +28,8 @@ const profiles: ProfilesResponse = {
   path: "/profiles.json", default_profile: "local", effective_default_profile: "local", default_overridden_by_env: false,
   profiles: [{ name: "local", provider: "ollama", api_mode: "chat_completions", model: "model",
     base_url: "http://localhost:11434", api_key_env: null, has_inline_api_key: false,
-    headers: {}, redacted_headers: [], httpx_kwargs: {}, is_default: true }],
+    headers: {}, redacted_headers: [], httpx_kwargs: {},
+  generation: {}, is_default: true }],
 };
 const existing: Conversation = {
   id: "existing", title: "Existing local chat", createdAt: "2026-01-01", updatedAt: "2026-01-01",

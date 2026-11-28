@@ -11,6 +11,11 @@ from urllib import parse
 from uuid import UUID
 
 from .config import AppConfig
+from .generation import (
+    GenerationError,
+    merge_generation,
+    normalize_generation,
+)
 from .run_logging import prepare_run_id
 from .extension_resources import (
     install_extension_bytes,
@@ -77,6 +82,7 @@ class ChatRequest(BaseModel):
     model: str | None = None
     cwd: str | None = None
     skills: list[str] = Field(default_factory=list)
+    generation: dict[str, Any] | None = None
 
 
 class ChatResponse(BaseModel):
@@ -91,6 +97,7 @@ class ChatResponse(BaseModel):
     model: str
     messages: list[dict]
     context_files: list[str] = Field(default_factory=list)
+    generation: dict[str, Any] = Field(default_factory=dict)
 
 
 class StrictRequestModel(BaseModel):
@@ -109,6 +116,7 @@ class AgentDefinitionFields(StrictRequestModel):
     max_iterations: int | None = None
     labels: dict[str, str] = Field(default_factory=dict)
     capabilities: list[str] = Field(default_factory=list)
+    generation: dict[str, Any] | None = None
 
 
 class AgentDefinitionCreateRequest(AgentDefinitionFields):
@@ -126,6 +134,7 @@ class AgentDefinitionUpdateRequest(StrictRequestModel):
     max_iterations: int | None = None
     labels: dict[str, str] | None = None
     capabilities: list[str] | None = None
+    generation: dict[str, Any] | None = None
 
 
 class AgentDefinitionResponse(AgentDefinitionFields):
@@ -161,6 +170,7 @@ class AgentDefinitionRunRequest(StrictRequestModel):
     messages: list[dict[str, Any]] = Field(default_factory=list)
     revision: int | None = None
     cwd: str | None = None
+    generation: dict[str, Any] | None = None
 
 
 class AgentDefinitionRunResponse(ChatResponse):
@@ -213,6 +223,7 @@ class ProfileCreateRequest(StrictRequestModel):
     headers: dict[str, str] = Field(default_factory=dict)
     httpx_kwargs: dict[str, Any] = Field(default_factory=dict)
     make_default: bool = False
+    generation: dict[str, Any] | None = None
 
 
 class ProfileUpdateRequest(StrictRequestModel):
@@ -224,6 +235,7 @@ class ProfileUpdateRequest(StrictRequestModel):
     api_key_env: str | None = None
     headers: dict[str, str] | None = None
     httpx_kwargs: dict[str, Any] | None = None
+    generation: dict[str, Any] | None = None
 
 
 class ProfileResponse(BaseModel):
@@ -237,6 +249,7 @@ class ProfileResponse(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     redacted_headers: list[str] = Field(default_factory=list)
     httpx_kwargs: dict[str, Any] = Field(default_factory=dict)
+    generation: dict[str, Any] = Field(default_factory=dict)
     is_default: bool = False
 
 
@@ -551,6 +564,7 @@ def create_profile(request: ProfileCreateRequest) -> ProfileResponse:
                 api_key_env=request.api_key_env,
                 headers=request.headers,
                 httpx_kwargs=request.httpx_kwargs,
+                generation=request.generation or {},
             )
         )
     except ValueError as exc:
@@ -671,6 +685,22 @@ def update_profile(
                         "use an empty object to clear it."
                     ),
                 )
+        changes = dict(changes)
+        if "generation" in changes:
+            delta = changes.pop("generation")
+            if delta is None or delta == {}:
+                # Explicit null or empty object clears the stored generation.
+                values["generation"] = {}
+            else:
+                try:
+                    delta = normalize_generation(
+                        delta, source="generation", allow_nulls=True)
+                except GenerationError as exc:
+                    raise HTTPException(
+                        status_code=400, detail=str(exc)) from exc
+                merged_generation, _ = merge_generation(
+                    ("profile", dict(current.generation)), ("profile", delta))
+                values["generation"] = merged_generation
         values.update(changes)
         try:
             profile = normalize_model_profile(
@@ -780,6 +810,20 @@ def get_saved_run(run_id: UUID, response: Response) -> SavedRunDetail:
     )
 
 
+def _apply_request_generation(agent: Any, request: Any):
+    """Apply a per-run generation override as the top (session) layer."""
+    delta = getattr(request, "generation", None)
+    if delta is None:
+        return agent
+    try:
+        agent.set_generation(delta)
+    except Exception as exc:
+        _close_agent_quietly(agent)
+        raise HTTPException(
+            status_code=400, detail=f"Invalid generation override: {exc}") from exc
+    return agent
+
+
 def _prepare_request_agent(request, *, name: str | None = None):
     """Construct history OR restore a checkpoint; never mix the two modes."""
     from .agent_definitions import AgentDefinitionError, build_agent_from_definition
@@ -801,6 +845,7 @@ def _prepare_request_agent(request, *, name: str | None = None):
                 extra = {"agent": definition.name,
                          "revision": definition.revision}
             agent.load_messages(request.messages)
+            agent = _apply_request_generation(agent, request)
             return agent, extra
 
         store = _session_store_or_403()
@@ -829,6 +874,7 @@ def _prepare_request_agent(request, *, name: str | None = None):
             cwd=request.cwd if name is None else None,
         )
         agent = restored.agent
+        agent = _apply_request_generation(agent, request)
         # Recheck the loaded snapshot, not just the earlier inspection.
         definition = restored.definition
         if (definition.name if definition else None) != name or (
@@ -1501,14 +1547,25 @@ def _agent_runtime_data(
         if callable(resolve_api_mode)
         else str(getattr(profile, "api_mode", "chat_completions"))
     )
-    return {
+    effective_values = getattr(
+        getattr(agent, "effective_generation", None), "values", None)
+    generation = dict(effective_values) if isinstance(
+        effective_values, dict) else {}
+    data = {
         "profile": profile.name,
         "provider": profile.provider,
         "api_mode": api_mode,
         "model": profile.model,
         "context_files": list(agent.project_context_files),
+        "generation": generation,
         **dict(extra or {}),
     }
+    warnings = list(data.get("warnings") or [])
+    agent_warnings = getattr(agent, "generation_warnings", [])
+    if isinstance(agent_warnings, (list, tuple)):
+        warnings.extend(str(item) for item in agent_warnings)
+    data["warnings"] = list(dict.fromkeys(warnings))
+    return data
 
 
 def _agent_streaming_response(

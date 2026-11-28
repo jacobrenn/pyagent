@@ -32,6 +32,7 @@ Core files:
 - `pyagent/user_runtime.py` — single source of truth for `~/.pyagent/` paths and runner availability
 - `pyagent/config.py` — environment-driven runtime config and system prompt
 - `pyagent/model_profiles.py` — loads, validates, atomically saves, and mutates saved model profiles with env fallback
+- `pyagent/generation.py` — normalized generation (sampling) parameters: validation, per-key layer merging, per-backend filtering/mapping
 - `pyagent/api.py` + `pyagent/client.py` — FastAPI server and dependency-free synchronous client for regular and SSE-streaming runs, profiles, agent definitions, and managed resources
 - `pyagent/streaming.py` — SSE framing, background agent iteration, heartbeat delivery, backpressure, and disconnect cleanup
 - `pyagent/run_logging.py` + `pyagent/session_logger.py` — shared per-run lifecycle, safe metadata, versioned JSONL records, UUID filenames, and best-effort diagnostics
@@ -41,7 +42,7 @@ Core files:
 - `pyagent/llm_client.py` — provider/API-mode-specific clients, request adapters, and streaming normalization
 - `pyagent/project_context.py` — loads always-on `AGENTS.md` instructions into the system prompt and catalogs user/project skills for explicit or tool-driven loading
 - `examples/tools/search_hf_datasets.py` — reference UV-script tool users can copy into `~/.pyagent/tools/`
-- `test_agent.py` + `test_run_logging.py` + `test_sessions.py` + `test_session_api.py` + `test_mcp.py` + `test_cli.py` — unit and integration tests
+- `test_agent.py` + `test_run_logging.py` + `test_sessions.py` + `test_session_api.py` + `test_mcp.py` + `test_cli.py` + `test_generation.py` — unit and integration tests
 
 ## Development priorities
 
@@ -133,6 +134,10 @@ In `pyagent/agent.py`:
 ## Model/profile conventions
 
 - Keep profile storage simple and file-based.
+- **Generation (sampling) parameters** have one normalized shape everywhere (`generation` object): `temperature`, `top_p`, `top_k`, `max_tokens` (`-1` = unlimited), `seed`, `frequency_penalty`, `presence_penalty`, `stop`, plus an `extra` passthrough object. Validation is strict and lives in `pyagent/generation.py`; unknown keys are rejected, reserved request-body keys are blocked, and unsupported keys per backend are dropped with warnings, never sent to the server.
+- Generation layers merge **per key** in the order `profile < agent definition < session/per-request`; `null` deletes a lower-layer key, `{}` clears a layer, `{"extra": {}}` clears only `extra`. Stored profiles/definitions never contain `null`; `null` is only valid in update/request deltas.
+- `max_tokens` unset or `-1` means unlimited output; Ollama always receives `num_predict: -1` explicitly when no cap is configured. The compaction client defaults to `temperature: 0` unless a temperature is configured.
+- Resume does not resurrect the generation recorded in run metadata; it re-resolves from current configuration plus any request-level override. Run logs record the effective generation in `runtime_metadata`.
 - OpenAI-compatible profiles select `chat_completions` (default) or `responses` with `api_mode`; native Ollama only accepts the default mode.
 - Prefer JSON over new dependencies.
 - Prefer `api_key_env` over inline secrets in examples and docs.
@@ -174,7 +179,7 @@ If you change that behavior:
 For any non-trivial change, run:
 
 ```bash
-python -m py_compile pyagent/*.py test_agent.py test_run_logging.py test_sessions.py test_session_api.py test_mcp.py test_cli.py
+python -m py_compile pyagent/*.py test_agent.py test_run_logging.py test_sessions.py test_session_api.py test_mcp.py test_cli.py test_generation.py
 python -m unittest -v
 ```
 

@@ -731,6 +731,7 @@ class ApiTests(unittest.TestCase):
                 "model": "m1",
                 "messages": mock_agent.messages,
                 "context_files": ["AGENTS.md", "skills/testing.md"],
+                "generation": {},
             },
         )
         mock_build.assert_called_once_with(

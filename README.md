@@ -253,8 +253,9 @@ Options for `profiles create`:
 - `--base-url` / `--base_url` — endpoint base URL; defaults to the provider's standard URL
 - `--api-mode` / `--api_mode` — `chat_completions` (default) or `responses`
 - `--api-key-env` / `--api_key_env` — environment variable containing the API key
+- `--generation` — JSON object of generation defaults, e.g. `'{"temperature": 0.2}'` (see "Generation parameters")
 
-`profiles update` performs a partial update: omitted fields keep their stored values (including secrets), and repeatable `--header` / `--httpx-kwargs` replace the whole map. Pass `--clear-api-key`, `--clear-api-key-env`, `--clear-headers`, or `--clear-httpx-kwargs` to remove stored values explicitly.
+`profiles update` performs a partial update: omitted fields keep their stored values (including secrets), and repeatable `--header` / `--httpx-kwargs` replace the whole map. Pass `--clear-api-key`, `--clear-api-key-env`, `--clear-headers`, or `--clear-httpx-kwargs` to remove stored values explicitly. `--generation` merges per key into the stored object (a key set to JSON `null` deletes it); `--clear-generation` removes the whole stored object.
 
 ### Fallback profile from environment
 
@@ -267,6 +268,144 @@ If the profile file does not exist, PyAgent creates an implicit `default` profil
 - `PYAGENT_API_MODE` (`chat_completions` or `responses`)
 - `PYAGENT_API_KEY`
 - `PYAGENT_API_KEY_ENV`
+
+## Generation parameters
+
+PyAgent can send sampling parameters with each model request. Parameters are configured with one normalized `generation` JSON object, which may be set in up to three layered places. Layers merge **per key**, highest precedence first:
+
+1. **Per-run / per-session override** — the `generation` field on API requests, `--generation` on the CLI, or `/generation set` in the TUI
+2. **Agent definition** — the `generation` field of a stored agent definition
+3. **Model profile** — the `generation` field of the profile (see `models.example.json`)
+
+A layer may delete a key from lower layers by setting it to `null` (`{"seed": null}`), and an empty object clears the layer entirely (see clearing rules below). PyAgent never invents a default; with no `generation` configured anywhere, requests behave as before, with one deliberate exception described under "Unlimited output tokens".
+
+### The normalized `generation` object
+
+Supported keys (validated; unknown keys are rejected):
+
+| Key | Type | Range / notes |
+|---|---|---|
+| `temperature` | number | 0–2 |
+| `top_p` | number | 0–1 |
+| `top_k` | integer | ≥ 0; `0` disables Top-K on Ollama |
+| `max_tokens` | integer | ≥ 1, or `-1` for unlimited |
+| `seed` | integer | any |
+| `frequency_penalty` | number | −2–2 |
+| `presence_penalty` | number | −2–2 |
+| `stop` | string or list of strings | max 4 entries |
+| `extra` | object | provider-specific passthrough |
+
+`extra` is the escape hatch for provider-specific knobs (for example Ollama's `repeat_penalty`, or vLLM's `min_p`). It is passed through to the request body — Ollama receives it inside `options`, the OpenAI-compatible backends receive it top-level — with two guards: reserved request-body keys (`model`, `messages`, `input`, `stream`, `stream_options`, `tools`, `tool_choice`, `instructions`, `store`) cannot be overridden, and `extra` may not re-declare a known generation key (set it directly instead).
+
+Example profile:
+
+```json
+{
+  "default_profile": "local-qwen",
+  "profiles": {
+    "local-qwen": {
+      "provider": "ollama",
+      "base_url": "http://localhost:11434",
+      "model": "qwen2.5-coder:7b",
+      "generation": {
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "max_tokens": -1,
+        "extra": {"repeat_penalty": 1.1}
+      }
+    }
+  }
+}
+```
+
+### Backend support and warnings
+
+Not every backend accepts every key. PyAgent drops unsupported keys and reports them as warnings instead of sending a request a strict server would reject:
+
+| Key | Ollama (`options`) | Chat Completions | Responses |
+|---|---|---|---|
+| `temperature`, `top_p` | ✓ | ✓ | ✓ |
+| `top_k` | ✓ | dropped + warning | dropped + warning |
+| `max_tokens` | → `num_predict` | → `max_tokens` | → `max_output_tokens` |
+| `seed` | ✓ | ✓ | dropped + warning |
+| `frequency_penalty`, `presence_penalty` | dropped + warning | ✓ | dropped + warning |
+| `stop` | ✓ | ✓ | dropped + warning |
+| `extra` | merged into `options` | merged top-level | merged top-level |
+
+Warnings surface in `/generation` output, in the run's `warnings` (HTTP API responses and SSE), and in saved run logs (effective values are recorded in run metadata).
+
+### Unlimited output tokens
+
+`max_tokens: -1` and an unset `max_tokens` both mean *unlimited*:
+
+- Ollama receives `num_predict: -1` **explicitly** whenever no cap is configured (unset behaves the same as `-1`). This guarantees unlimited output rather than inheriting a possibly finite server default — note this is a deliberate behavior change for Ollama profiles that never set a cap.
+- The OpenAI-compatible backends simply omit the token cap.
+
+### Compaction
+
+The compaction (summarization) client resolves its own generation object: it defaults to `temperature: 0` for deterministic summaries unless a temperature is explicitly configured in a generation layer, and it maps `max_tokens` to the backend's native limit parameter. `PYAGENT_COMPACTION_MAX_SUMMARY_TOKENS` still bounds summary length.
+
+### Clearing rules
+
+- `null` deletes a key contributed by lower layers: `{"seed": null}` unsets the seed.
+- An empty object clears a layer: `{}` as a profile update or agent-definition update removes the stored generation object; `{"extra": {}}` removes only the `extra` sub-object.
+- In the HTTP API, omitting the `generation` field preserves the stored value; explicit `null` or `{}` clears it.
+
+### Configuring generation per provider/profile
+
+```bash
+pyagent profiles create --name review --provider ollama --model gemma4:latest \
+  --generation '{"temperature": 0.1, "max_tokens": 4096}'
+pyagent profiles update review --generation '{"seed": null, "top_p": 0.5}'   # per-key merge; null deletes
+pyagent profiles update review --clear-generation                            # remove stored defaults
+pyagent profiles show review                                                 # shows Generation: ... when set
+```
+
+Or in the TUI while creating a profile: `/profile add review provider=ollama model=gemma4:latest generation.temperature=0.1 generation.extra.repeat_penalty=1.1`
+
+### Configuring generation per agent definition
+
+Agent definitions store an optional `generation` object next to `profile`/`model`:
+
+```bash
+pyagent agents create reviewer --profile review --generation '{"temperature": 0.1}'
+pyagent agents update reviewer --generation '{"top_p": 0.8}'   # replaces the stored object wholesale
+pyagent agents update reviewer --clear-generation
+```
+
+`pyagent agents update --generation` *replaces* the stored object (like `--skill`/`--tool`); use the HTTP API for per-key merge semantics. The `agents` validate output and `agents run` both honor the stored object.
+
+### Per-session overrides in the TUI
+
+```text
+/generation                              — show effective values, sources, and warnings
+/generation set temperature 0.2          — set a session override
+/generation set extra.min_p 0.05         — provider-specific passthrough
+/generation unset temperature            — remove one session override
+/generation clear                        — remove all session overrides
+```
+
+Session overrides are ephemeral and apply only to the current session; they do not modify the profile or agent definition. When the TUI is attached to an agent definition, `/generation` shows the effective values but `set`/`unset`/`clear` are rejected — update the agent definition or start an ad hoc session instead (same rule as `/model` and `/max_iterations`).
+
+### Per-run overrides over the HTTP API and Python client
+
+`POST /run`, `POST /run/stream`, and the named-agent `POST /agents/{name}/run[/stream]` endpoints accept an optional `generation` object, applied as the top (session) layer — including on checkpoints resumed with `resume_from_run_id`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/run \
+  -H 'content-type: application/json' \
+  -d '{"message": "Summarize this diff", "generation": {"temperature": 0, "max_tokens": 2048}}'
+```
+
+Responses include the effective `generation` values (and any dropped-key warnings). The dependency-free Python client mirrors this: `client.run(..., generation={"temperature": 0})`, `stream_run`, `run_agent`, and `stream_agent`. Invalid objects (unknown keys, out-of-range values) are rejected with `400` before any upstream call.
+
+`pyagent resume --prompt ... --generation '{"temperature": 0}'` applies the same override to a resumed checkpoint, and `pyagent --prompt ... --generation '{...}'` applies it to a single-shot run.
+
+### Precedence summary
+
+`per-run/session  >  agent definition  >  profile  >  endpoint defaults`
+
+Resuming a saved checkpoint does **not** resurrect the generation values recorded in the original run's metadata; generation re-resolves from the current profile/definition plus any request-level override, consistent with PyAgent's policy of resuming with current trusted configuration.
 
 ## Reusable agent definitions
 
@@ -318,6 +457,7 @@ pyagent agents show reviewer --revision 1
 - Repeated `--skill` values replace the complete skill list; they do not append to the existing list.
 - Repeated `--tool` values replace the complete tool allowlist; they do not append to it.
 - Repeated `--capability` values and `--label KEY=VALUE` values replace their complete collections when supplied.
+- `--generation` replaces the stored generation object wholesale (or clears it with `--clear-generation`). Per-key merge with `null` deletion is available through the HTTP API (`PUT /agents/{name}`).
 - `--no-tools` stores an empty allowlist and disables model tool calling for that agent. Do not combine it with `--tool`; `--no-tools` takes precedence.
 - The agent name and existing revision metadata are immutable.
 
@@ -329,7 +469,7 @@ pyagent agents update reviewer \
   --model google/gemma-4-31B-it:fastest
 ```
 
-`agents update` also accepts clear flags for the optional fields: `--clear-description`, `--clear-profile`, `--clear-model`, `--clear-prompt`, `--clear-workspace`, `--clear-max-iterations`, `--clear-skills`, `--clear-tools`, `--clear-capabilities`, and `--clear-labels`. Use these to unset a previously set value (the REST API and Python client express the same thing by setting the field to JSON `null` or an empty array/object, as appropriate). `--tool` and `--clear-tools` cannot be combined; `--no-tools` takes precedence over `--tool`.
+`agents update` also accepts clear flags for the optional fields: `--clear-description`, `--clear-profile`, `--clear-model`, `--clear-prompt`, `--clear-workspace`, `--clear-max-iterations`, `--clear-skills`, `--clear-tools`, `--clear-capabilities`, `--clear-labels`, and `--clear-generation`. Use these to unset a previously set value (the REST API and Python client express the same thing by setting the field to JSON `null` or an empty array/object, as appropriate). `--tool` and `--clear-tools` cannot be combined; `--no-tools` takes precedence over `--tool`.
 
 Create and update perform structural validation before writing. Run `pyagent agents validate <name>` afterward to resolve profiles, credentials, prompts, skills, external tools, and the workspace against the current environment.
 
@@ -361,6 +501,7 @@ Definition fields:
 - `workspace` — absolute path, or a path relative to the run's `cwd`.
 - `max_iterations` — positive integer or `-1` for unlimited iterations.
 - `labels` / `capabilities` — orchestration metadata reserved for routing and discovery.
+- `generation` — optional generation (sampling) parameters merged over the profile's; see "Generation parameters". Omitted inherits the profile; explicit `null` clears it.
 
 Validation resolves the profile, prompt, skills, tools, workspace, and effective iteration limit without calling the model. Definitions run with workspace-bound tools: relative built-in paths, bash startup, and external-tool subprocesses use the resolved workspace. File tools reject paths that resolve outside it. Bash safety policy still applies, but bash is not a sandbox; omit `bash` from an untrusted agent's allowlist.
 
@@ -633,9 +774,9 @@ curl -X POST http://127.0.0.1:8000/profiles \
   }'
 ```
 
-`name`, `provider`, and `model` are required. `base_url` defaults from the provider and `api_mode` defaults to `chat_completions`. Creation returns `409` if the name already exists. Profiles may contain either `api_key` or `api_key_env`, but environment-variable references are recommended.
+`name`, `provider`, and `model` are required. `base_url` defaults from the provider and `api_mode` defaults to `chat_completions`. Creation returns `409` if the name already exists. Profiles may contain either `api_key` or `api_key_env`, but environment-variable references are recommended. A profile may also carry an optional `generation` object (sampling parameters); see "Generation parameters".
 
-Updates have partial-update semantics: omitted fields are preserved, `api_key: null` and `api_key_env: null` clear those credential settings, and empty `headers` or `httpx_kwargs` objects clear those complete mappings.
+Updates have partial-update semantics: omitted fields are preserved, `api_key: null` and `api_key_env: null` clear those credential settings, and empty `headers` or `httpx_kwargs` objects clear those complete mappings. The `generation` field merges per key instead of replacing wholesale: `{"seed": null}` deletes one key, `{"extra": {}}` clears only the `extra` sub-object, and `{}` or `null` clears the whole stored `generation` object.
 
 ```bash
 curl -X PUT http://127.0.0.1:8000/profiles/openai-mini \
@@ -1322,7 +1463,10 @@ Recommended user directory layout:
 - `/reload_profiles` — reload profiles from disk
 - `/profile` — show the active profile
 - `/profile <name>` — switch to a saved profile
-- `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>]` — create or update a profile from the TUI
+- `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>] [generation.<key>=<value> ...]` — create or update a profile from the TUI (e.g. `generation.temperature=0.2`, `generation.extra.min_p=0.05`)
+- `/generation` — show effective generation parameters, their sources, and any warnings
+- `/generation set <key> <value>` — set a session-only generation override (e.g. `/generation set temperature 0.2`, `/generation set extra.min_p 0.05`)
+- `/generation unset <key>` / `/generation clear` — remove one or all session overrides
 - `/model` — show the active model
 - `/model list` — ask the current endpoint for available models, if supported
 - `/model <name>` — override the current profile's model for this session
@@ -1362,8 +1506,10 @@ Create or update profiles with `/profile add`. Quote values containing spaces.
 ```text
 /profile add local-14b provider=ollama model=qwen2.5-coder:14b switch=true
 /profile add openai-mini provider=openai model=gpt-4.1-mini api_mode=responses api_key_env=OPENAI_API_KEY default=true
-/profile add vllm-qwen provider=vllm model="Qwen/Qwen2.5-Coder-32B-Instruct" api_mode=chat_completions base_url=http://localhost:8000/v1 api_key_env=VLLM_API_KEY header.X-Project=PyAgent
+/profile add vllm-qwen provider=vllm model="Qwen/Qwen2.5-Coder-32B-Instruct" api_mode=chat_completions base_url=http://localhost:8000/v1 api_key_env=VLLM_API_KEY header.X-Project=PyAgent generation.temperature=0.2 generation.extra.min_p=0.05
 ```
+
+`generation.<key>=<value>` tokens set generation defaults stored on the profile; `generation.extra.<key>=<value>` passes provider-specific parameters through to the request. See "Generation parameters" for the full semantics.
 
 ### Keyboard shortcuts
 
@@ -1623,6 +1769,7 @@ Used when no profile file exists:
 - `headers` — optional object of extra HTTP headers
 - `httpx_kwargs` — optional object of keyword arguments passed to `httpx.Client` for OpenAI-compatible profiles only
 - `http_kwargs` — legacy alias for `httpx_kwargs`
+- `generation` — optional object of generation (sampling) parameters; see "Generation parameters"
 
 ## Extensions
 

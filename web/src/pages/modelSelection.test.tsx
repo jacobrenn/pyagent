@@ -30,6 +30,7 @@ const local: Profile = {
   headers: {},
   redacted_headers: ["Authorization"],
   httpx_kwargs: {},
+  generation: {},
   is_default: true,
 };
 const profiles: ProfilesResponse = {
@@ -55,6 +56,7 @@ const agent: AgentDefinition = {
   max_iterations: null,
   labels: {},
   capabilities: [],
+  generation: null,
 };
 let container: HTMLDivElement;
 let onRefresh: ReturnType<typeof vi.fn<() => Promise<void>>>;

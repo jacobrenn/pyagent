@@ -8,6 +8,7 @@ import tempfile
 from typing import Any
 
 from .config import AppConfig
+from .generation import normalize_generation
 
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
@@ -39,6 +40,7 @@ class ModelProfile:
     headers: dict[str, str] = field(default_factory=dict)
     httpx_kwargs: dict[str, Any] = field(default_factory=dict)
     api_mode: str = DEFAULT_API_MODE
+    generation: dict[str, Any] = field(default_factory=dict)
 
     def resolved_provider(self) -> str:
         return normalize_provider(self.provider)
@@ -137,6 +139,8 @@ def _profile_from_dict(name: str, data: dict[str, Any]) -> ModelProfile:
     headers = _read_optional_object_field(data, "headers")
     httpx_kwargs = _read_optional_object_field(
         data, "httpx_kwargs", "http_kwargs")
+    generation = normalize_generation(
+        data.get("generation"), source=f"Profile '{name}' generation")
 
     return ModelProfile(
         name=name,
@@ -148,6 +152,7 @@ def _profile_from_dict(name: str, data: dict[str, Any]) -> ModelProfile:
         api_key_env=str(data.get("api_key_env", "")).strip() or None,
         headers={str(key): str(value) for key, value in headers.items()},
         httpx_kwargs=dict(httpx_kwargs),
+        generation=generation,
     )
 
 
@@ -263,6 +268,8 @@ def normalize_model_profile(profile: ModelProfile) -> ModelProfile:
         headers={str(key): str(value)
                  for key, value in profile.headers.items()},
         httpx_kwargs=dict(profile.httpx_kwargs),
+        generation=normalize_generation(
+            profile.generation, source=f"Profile '{profile.name}' generation"),
     )
 
 
@@ -322,6 +329,8 @@ def _profile_to_dict(profile: ModelProfile) -> dict[str, Any]:
         payload["headers"] = dict(sorted(profile.headers.items()))
     if profile.httpx_kwargs:
         payload["httpx_kwargs"] = profile.httpx_kwargs
+    if profile.generation:
+        payload["generation"] = profile.generation
     return payload
 
 

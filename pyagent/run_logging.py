@@ -24,6 +24,13 @@ def safe_endpoint(value: str) -> str:
         return "<invalid endpoint>"
 
 
+def generation_values(agent: Any) -> dict[str, Any]:
+    """Return the effective generation values, tolerating mocked/partial agents."""
+    values = getattr(
+        getattr(agent, "effective_generation", None), "values", None)
+    return dict(values) if isinstance(values, dict) else {}
+
+
 def runtime_metadata(agent: Any) -> dict[str, Any]:
     """Allowlist configuration metadata; never serialize credentials/config wholesale."""
     profile = agent.current_profile()
@@ -46,6 +53,7 @@ def runtime_metadata(agent: Any) -> dict[str, Any]:
                 "bash_readonly_mode",
             )
         },
+        "generation": generation_values(agent),
         **{key: agent.run_metadata[key] for key in ("agent", "agent_revision", "skills")
            if key in agent.run_metadata},
     }

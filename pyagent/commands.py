@@ -1,6 +1,13 @@
 from __future__ import annotations
+import json
 from typing import TYPE_CHECKING, Any
 from difflib import get_close_matches
+from .generation import (
+    KNOWN_GENERATION_KEYS,
+    GenerationError,
+    format_generation,
+    normalize_generation,
+)
 from .model_profiles import ModelProfile, default_base_url_for_provider
 from .external_tools import find_tool_script, move_tool_script
 from .scaffold import ScaffoldError, create_user_tool
@@ -41,11 +48,11 @@ def _parse_max_iterations(value: str) -> tuple[int | None, str | None]:
 
 def _parse_profile_add_options(app: PyAgentApp, args: list[str]) -> tuple[dict[str, Any], str | None]:
     if not args:
-        return {}, "Usage: `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>]`"
+        return {}, "Usage: `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>] [generation.<key>=<value> ...]`"
     name = args[0].strip()
     if not name:
         return {}, "Profile name must not be empty."
-    options: dict[str, Any] = {"name": name, "headers": {}}
+    options: dict[str, Any] = {"name": name, "headers": {}, "generation": {}}
     for token in args[1:]:
         if "=" not in token:
             return {}, f"Invalid option `{token}`. Expected key=value."
@@ -60,15 +67,85 @@ def _parse_profile_add_options(app: PyAgentApp, args: list[str]) -> tuple[dict[s
                 return {}, f"Invalid header option `{token}`."
             options["headers"][header_name] = value
             continue
+        if normalized_key.startswith("generation."):
+            generation_key = normalized_key[len("generation."):].strip()
+            if not generation_key:
+                return {}, f"Invalid generation option `{token}`."
+            try:
+                parsed_value = _coerce_generation_token(generation_key, value)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return {}, f"Invalid generation option `{token}`: {exc}"
+            if generation_key.startswith("extra."):
+                extra_key = generation_key[len("extra."):].strip()
+                if not extra_key:
+                    return {}, f"Invalid generation option `{token}`: `extra.` requires a key."
+                options["generation"].setdefault(
+                    "extra", {})[extra_key] = parsed_value
+            else:
+                if generation_key not in KNOWN_GENERATION_KEYS:
+                    known = ", ".join(KNOWN_GENERATION_KEYS)
+                    return {}, f"Unknown generation key `{generation_key}` in `{token}`. Supported keys: {known}, or extra.<key>."
+                options["generation"][generation_key] = parsed_value
+            continue
         if normalized_key in {"default", "switch"}:
             options[normalized_key] = _parse_bool_option(value)
             continue
         options[normalized_key] = value
+    generation = options.get("generation") or {}
+    if generation:
+        try:
+            options["generation"] = normalize_generation(
+                generation, source="profile generation")
+        except GenerationError as exc:
+            return {}, str(exc)
+    options["generation"] = generation
     provider = str(options.get("provider", "")).strip()
     model = str(options.get("model", "")).strip()
     if not provider or not model:
         return {}, "`provider` and `model` are required."
     return options, None
+
+
+def _coerce_generation_token(key: str, raw: str) -> Any:
+    """Coerce a slash-command scalar into the right JSON type for ``key``."""
+    if key in {"top_k", "max_tokens", "seed"}:
+        try:
+            return int(raw, 10)
+        except ValueError:
+            raise ValueError(
+                f"`{key}` must be an integer, got `{raw}`.") from None
+    if key in {"temperature", "top_p", "frequency_penalty", "presence_penalty"}:
+        try:
+            return float(raw)
+        except ValueError:
+            raise ValueError(
+                f"`{key}` must be a number, got `{raw}`.") from None
+    if key == "stop":
+        text = raw.strip()
+        if text.startswith("["):
+            value = json.loads(text)  # may raise json.JSONDecodeError
+            if not isinstance(value, list):
+                raise ValueError("`stop` must be a JSON list of strings.")
+            return value
+        return [item.strip() for item in text.split(",") if item.strip()]
+    if key.startswith("extra."):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return raw
+    known = ", ".join(KNOWN_GENERATION_KEYS)
+    raise ValueError(
+        f"Unknown generation key `{key}`. Supported keys: {known}, or extra.<key>.")
+
+
+def _generation_note(agent: Any) -> str:
+    state = agent.current_generation()
+    lines = [
+        f"Effective generation (backend `{state['backend']}`): `{format_generation(state['values'])}`"]
+    warnings = state.get("warnings") or []
+    lines.extend(f"Warning: {warning}" for warning in warnings)
+    return "\n".join(lines)
+
 
 # --- Command Handlers ---
 
@@ -190,8 +267,19 @@ def handle_profiles(app: PyAgentApp, args: list[str]) -> bool:
 def handle_profile(app: PyAgentApp, args: list[str]) -> bool:
     if not args:
         profile = app.agent.current_profile()
-        app._add_system_note(
-            f"Current profile:\n- Name: `{profile.name}`\n- Provider: `{profile.provider}`\n- API mode: `{profile.resolved_api_mode()}`\n- Model: `{profile.model}`\n- Base URL: `{profile.base_url}`\n- API key env: `{profile.api_key_env or '<none>'}`")
+        lines = [
+            "Current profile:",
+            f"- Name: `{profile.name}`",
+            f"- Provider: `{profile.provider}`",
+            f"- API mode: `{profile.resolved_api_mode()}`",
+            f"- Model: `{profile.model}`",
+            f"- Base URL: `{profile.base_url}`",
+            f"- API key env: `{profile.api_key_env or '<none>'}`",
+        ]
+        if profile.generation:
+            lines.append(
+                f"- Generation: `{format_generation(profile.generation)}`")
+        app._add_system_note("\n".join(lines))
         return True
     if args[0].lower() == "add":
         options, error = _parse_profile_add_options(app, args[1:])
@@ -214,6 +302,7 @@ def handle_profile(app: PyAgentApp, args: list[str]) -> bool:
                 api_key_env=str(options.get(
                     "api_key_env", "")).strip() or None,
                 headers={str(k): str(v) for k, v in headers.items()},
+                generation=dict(options.get("generation") or {}),
             )
             app.agent.save_profile(profile, make_default=make_default)
             if switch_to:
@@ -223,6 +312,9 @@ def handle_profile(app: PyAgentApp, args: list[str]) -> bool:
             return True
         details = [f"Saved profile `{profile.name}`.", f"Provider: `{profile.provider}`", f"API mode: `{profile.resolved_api_mode()}`", f"Model: `{profile.model}`",
                    f"Base URL: `{profile.base_url}`", f"Profile file: `{app.agent.profile_store.path}`"]
+        if profile.generation:
+            details.append(
+                f"Generation: `{format_generation(profile.generation)}`")
         if make_default:
             details.append("Set as default profile.")
         if switch_to:
@@ -291,11 +383,103 @@ def handle_max_iterations(app: PyAgentApp, args: list[str]) -> bool:
     return True
 
 
+def handle_generation(app: PyAgentApp, args: list[str]) -> bool:
+    agent = app.agent
+    usage = (
+        "Usage:\n"
+        "- `/generation` — show effective generation parameters and their sources\n"
+        "- `/generation set <key> <value>` — set a session override (e.g. `/generation set temperature 0.2`)\n"
+        "- `/generation set extra.<key> <value>` — provider-specific passthrough (e.g. `/generation set extra.min_p 0.05`)\n"
+        "- `/generation unset <key>` — remove a session override (e.g. `/generation unset temperature`)\n"
+        "- `/generation clear` — remove all session overrides\n"
+        f"Keys: {', '.join(KNOWN_GENERATION_KEYS)}. `max_tokens` -1 = unlimited; unset also means unlimited.\n"
+        "Session overrides apply only to this session. Persist via `pyagent profiles update <name> --generation ...` "
+        "or the HTTP API."
+    )
+    if not args:
+        state = agent.current_generation()
+        layers = state["layers"]
+        lines = [f"Generation parameters (backend `{state['backend']}`):"]
+        lines.append(f"- Effective: `{format_generation(state['values'])}`")
+        for key, label in (("profile", "Profile"), ("agent", "Agent definition"), ("session", "Session override")):
+            layer = layers.get(key) or {}
+            lines.append(
+                f"- {label}: `{format_generation(layer) if layer else '-'}`")
+        sources = state.get("sources") or {}
+        if sources:
+            lines.append(
+                "- Source: " + ", ".join(f"`{k}` ← {v}" for k, v in sorted(sources.items())))
+        for warning in state.get("warnings") or []:
+            lines.append(f"- Warning: {warning}")
+        lines.append("")
+        lines.append(usage)
+        app._add_system_note("\n".join(lines))
+        return True
+
+    action = args[0].strip().lower()
+    rest = args[1:]
+
+    if action == "set":
+        if len(rest) < 2:
+            app._add_system_note(usage)
+            return True
+        key = rest[0].strip()
+        raw_value = " ".join(rest[1:]).strip()
+        try:
+            parsed = _coerce_generation_token(key, raw_value)
+            if key.startswith("extra."):
+                extra_key = key[len("extra."):].strip()
+                if not extra_key:
+                    raise ValueError(
+                        "`extra.` requires a key, e.g. `extra.min_p`.")
+                delta: dict[str, Any] = {"extra": {extra_key: parsed}}
+            else:
+                if key not in KNOWN_GENERATION_KEYS:
+                    known = ", ".join(KNOWN_GENERATION_KEYS)
+                    raise ValueError(
+                        f"Unknown generation key `{key}`. Supported keys: {known}, or extra.<key>.")
+                delta = {key: parsed}
+            normalized = normalize_generation(delta, source="generation")
+        except (ValueError, json.JSONDecodeError) as exc:
+            app._add_system_note(
+                f"Could not set generation parameter: `{exc}`")
+            return True
+        agent.set_generation(normalized)
+        app._add_system_note(
+            _generation_note(agent) + "\nApplies to this session only.")
+        app._set_status(app._ready_status())
+        return True
+
+    if action == "unset":
+        if len(rest) != 1:
+            app._add_system_note("Usage: `/generation unset <key>`")
+            return True
+        try:
+            agent.clear_generation([rest[0]])
+        except ValueError as exc:
+            app._add_system_note(
+                f"Could not unset generation parameter: `{exc}`")
+            return True
+        app._add_system_note(_generation_note(agent))
+        app._set_status(app._ready_status())
+        return True
+
+    if action in {"clear", "reset"}:
+        agent.clear_generation()
+        app._add_system_note(
+            "Cleared session generation overrides. " + _generation_note(agent))
+        app._set_status(app._ready_status())
+        return True
+
+    app._add_system_note(usage)
+    return True
+
+
 def handle_status(app: PyAgentApp, args: list[str]) -> bool:
     profile = app.agent.current_profile()
     app._add_system_note(
         f"Current status:\n- {app._status_summary()}\n- Base URL: `{profile.base_url}`\n- Profile file: `{app.agent.profile_store.path}`\n"
-        f"- Agent tool-loop max iterations: {app._max_iterations_text()}\n- Built-in tools enabled: `{app.agent.config.builtin_tools_enabled}`\n"
+        f"- Agent tool-loop max iterations: {app._max_iterations_text()}\n- Generation: `{format_generation(app.agent.current_generation()['values'])}`\n- Built-in tools enabled: `{app.agent.config.builtin_tools_enabled}`\n"
         f"- User-tools enabled: `{app.agent.config.user_tools_enabled}`\n- Bash enabled: `{app.agent.config.bash_enabled}`\n"
         f"- Bash read-only: `{app.agent.config.bash_readonly_mode}`\n"
         f"- Compaction: `{'on' if app.agent.config.compaction_enabled else 'off'}` (window: `{app.agent.config.context_window or 'auto'}`)\n- Instruction context files loaded: `{len(app.agent.project_context_files)}`\n"
@@ -795,6 +979,7 @@ COMMAND_REGISTRY = {
     "/profiles": handle_profiles,
     "/profile": handle_profile,
     "/model": handle_model,
+    "/generation": handle_generation,
     "/max_iterations": handle_max_iterations,
     "/status": handle_status,
     "/cwd": handle_cwd,

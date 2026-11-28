@@ -10,10 +10,12 @@ export interface ProfileDraft {
   apiKeyEnv: string;
   headers: Record<string, string>;
   httpxKwargs: Record<string, unknown>;
+  generation: Record<string, unknown>;
   makeDefault: boolean;
   clearInlineKey: boolean;
   replaceHeaders: boolean;
   replaceTransport: boolean;
+  replaceGeneration: boolean;
 }
 
 export function buildProfileCreatePayload(
@@ -31,6 +33,7 @@ export function buildProfileCreatePayload(
       : {}),
     headers: draft.headers,
     httpx_kwargs: draft.httpxKwargs,
+    generation: draft.generation,
     make_default: draft.makeDefault,
   };
 }
@@ -61,6 +64,11 @@ export function buildProfileUpdatePayload(
   }
   if (draft.replaceTransport) {
     payload.httpx_kwargs = draft.httpxKwargs;
+  }
+  // The server merges generation per key; sending the object replaces nothing
+  // silently — null deletes a key and {} clears the stored object entirely.
+  if (draft.replaceGeneration) {
+    payload.generation = draft.generation;
   }
   return payload;
 }

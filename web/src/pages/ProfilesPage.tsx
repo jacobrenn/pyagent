@@ -25,10 +25,12 @@ function blankDraft(): ProfileDraft {
     apiKeyEnv: "",
     headers: {},
     httpxKwargs: {},
+    generation: {},
     makeDefault: false,
     clearInlineKey: false,
     replaceHeaders: true,
     replaceTransport: true,
+    replaceGeneration: true,
   };
 }
 
@@ -43,10 +45,12 @@ function draftForProfile(profile: Profile): ProfileDraft {
     apiKeyEnv: profile.api_key_env ?? "",
     headers: profile.headers,
     httpxKwargs: profile.httpx_kwargs,
+    generation: profile.generation ?? {},
     makeDefault: profile.is_default,
     clearInlineKey: false,
     replaceHeaders: false,
     replaceTransport: false,
+    replaceGeneration: false,
   };
 }
 
@@ -69,6 +73,7 @@ export function ProfilesPage({
   const [draft, setDraft] = useState<ProfileDraft>(blankDraft());
   const [headersText, setHeadersText] = useState("{}");
   const [transportText, setTransportText] = useState("{}");
+  const [generationText, setGenerationText] = useState("{}");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -90,6 +95,7 @@ export function ProfilesPage({
       setDraft(nextDraft);
       setHeadersText(JSON.stringify(nextDraft.headers, null, 2));
       setTransportText(JSON.stringify(nextDraft.httpxKwargs, null, 2));
+      setGenerationText(JSON.stringify(nextDraft.generation ?? {}, null, 2));
       setError("");
       setNotice("");
     }
@@ -102,6 +108,7 @@ export function ProfilesPage({
     setDraft(next);
     setHeadersText("{}");
     setTransportText("{}");
+    setGenerationText("{}");
     setError("");
     setNotice("");
   };
@@ -129,6 +136,7 @@ export function ProfilesPage({
         ...draft,
         headers: headers as Record<string, string>,
         httpxKwargs: parseObject(transportText, "HTTP transport options"),
+        generation: parseObject(generationText, "Generation parameters"),
       };
       if (creating) {
         await api.createProfile(buildProfileCreatePayload(finalizedDraft));
@@ -386,6 +394,31 @@ export function ProfilesPage({
                     value={transportText}
                     disabled={!creating && !draft.replaceTransport}
                     onInput={(event) => setTransportText(event.currentTarget.value)}
+                    spellcheck={false}
+                  />
+                </details>
+                <details>
+                  <summary>Generation parameters</summary>
+                  {!creating && selected && (
+                    <label class="check-row">
+                      <input
+                        type="checkbox"
+                        checked={draft.replaceGeneration}
+                        onChange={(event) => updateDraft("replaceGeneration", event.currentTarget.checked)}
+                      />
+                      Include generation parameters in this update
+                    </label>
+                  )}
+                  <p class="field-warning">
+                    Keys: temperature, top_p, top_k, max_tokens (-1 = unlimited), seed,
+                    frequency_penalty, presence_penalty, stop, extra. Merged per key on update;
+                    null deletes a key; {} clears everything.
+                  </p>
+                  <textarea
+                    rows={7}
+                    value={generationText}
+                    disabled={!creating && !draft.replaceGeneration}
+                    onInput={(event) => setGenerationText(event.currentTarget.value)}
                     spellcheck={false}
                   />
                 </details>

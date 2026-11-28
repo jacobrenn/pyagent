@@ -9,14 +9,29 @@ import requests
 from openai import OpenAI
 
 from .model_profiles import ModelProfile
+from .generation import (
+    ResolvedGeneration,
+    backend_for,
+    build_options_payload,
+    resolve_generation,
+)
 
 
 class BaseChatClient:
-    def __init__(self, profile: ModelProfile, timeout: int = 300):
+    def __init__(self, profile: ModelProfile, timeout: int = 300,
+                 generation: ResolvedGeneration | None = None):
         self.profile = profile
         self.model = profile.model
         self.base_url = profile.base_url.rstrip("/")
         self.timeout = timeout
+        if generation is None:
+            generation = resolve_generation(
+                backend=backend_for(profile.resolved_provider(),
+                                    profile.resolved_api_mode()))
+        self.generation = generation
+
+    def _generation_payload(self) -> dict[str, Any]:
+        return build_options_payload(self.generation)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", **self.profile.headers}
@@ -40,8 +55,9 @@ class BaseChatClient:
 
 
 class OllamaClient(BaseChatClient):
-    def __init__(self, profile: ModelProfile, timeout: int = 300):
-        super().__init__(profile=profile, timeout=timeout)
+    def __init__(self, profile: ModelProfile, timeout: int = 300,
+                 generation: ResolvedGeneration | None = None):
+        super().__init__(profile=profile, timeout=timeout, generation=generation)
         self.api_url = f"{self.base_url}/api/chat"
         self.tags_url = f"{self.base_url}/api/tags"
         self.session = requests.Session()
@@ -81,6 +97,7 @@ class OllamaClient(BaseChatClient):
         }
         if tools:
             payload["tools"] = tools
+        payload.update(self._generation_payload())
         return payload
 
     def list_models(self) -> dict[str, Any]:
@@ -164,8 +181,9 @@ class OllamaClient(BaseChatClient):
 
 
 class OpenAICompatibleClient(BaseChatClient):
-    def __init__(self, profile: ModelProfile, timeout: int = 300):
-        super().__init__(profile=profile, timeout=timeout)
+    def __init__(self, profile: ModelProfile, timeout: int = 300,
+                 generation: ResolvedGeneration | None = None):
+        super().__init__(profile=profile, timeout=timeout, generation=generation)
         self.models_url = f"{self.base_url}/models"
         self._client_factory = OpenAI
         self._sdk_client: OpenAI | None = None
@@ -288,6 +306,7 @@ class OpenAICompatibleClient(BaseChatClient):
         }
         if tools:
             payload["tools"] = tools
+        payload.update(self._generation_payload())
 
         tool_call_fragments: dict[int, dict[str, Any]] = {}
         try:
@@ -380,8 +399,9 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
     Responses events back to PyAgent's ``content`` / ``tool_calls`` contract.
     """
 
-    def __init__(self, profile: ModelProfile, timeout: int = 300):
-        super().__init__(profile=profile, timeout=timeout)
+    def __init__(self, profile: ModelProfile, timeout: int = 300,
+                 generation: ResolvedGeneration | None = None):
+        super().__init__(profile=profile, timeout=timeout, generation=generation)
         self._last_response_output: list[dict[str, Any]] = []
         self._last_response_tool_call_ids: set[str] = set()
 
@@ -579,6 +599,7 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
         prepared_tools = self._prepare_tools(tools)
         if prepared_tools:
             payload["tools"] = prepared_tools
+        payload.update(self._generation_payload())
 
         self._last_response_output = []
         self._last_response_tool_call_ids = set()
@@ -712,7 +733,11 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
             yield {"error": str(exc)}
 
 
-def build_chat_client(profile: ModelProfile, timeout: int = 300) -> BaseChatClient:
+def build_chat_client(
+    profile: ModelProfile,
+    timeout: int = 300,
+    generation: ResolvedGeneration | None = None,
+) -> BaseChatClient:
     provider = profile.resolved_provider()
     api_mode = profile.resolved_api_mode()
     if provider == "ollama":
@@ -720,11 +745,11 @@ def build_chat_client(profile: ModelProfile, timeout: int = 300) -> BaseChatClie
             raise ValueError(
                 f"API mode '{api_mode}' cannot be used with provider 'ollama'."
             )
-        return OllamaClient(profile=profile, timeout=timeout)
+        return OllamaClient(profile=profile, timeout=timeout, generation=generation)
     if provider == "openai_compatible":
         if api_mode == "responses":
-            return OpenAIResponsesClient(profile=profile, timeout=timeout)
-        return OpenAICompatibleClient(profile=profile, timeout=timeout)
+            return OpenAIResponsesClient(profile=profile, timeout=timeout, generation=generation)
+        return OpenAICompatibleClient(profile=profile, timeout=timeout, generation=generation)
     raise ValueError(f"Unsupported provider '{profile.provider}'")
 
 

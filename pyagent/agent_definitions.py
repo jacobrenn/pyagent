@@ -12,6 +12,7 @@ from typing import Any
 import fnmatch
 
 from .config import AppConfig
+from .generation import GenerationError, backend_for, normalize_generation, resolve_generation
 from .external_tools import (
     build_external_tool_specs,
     default_runner_command,
@@ -43,6 +44,7 @@ _EDITABLE_FIELDS = {
     "max_iterations",
     "labels",
     "capabilities",
+    "generation",
 }
 _STORED_FIELDS = {
     "schema_version",
@@ -75,6 +77,7 @@ class AgentDefinition:
     max_iterations: int | None = None
     labels: dict[str, str] | None = None
     capabilities: tuple[str, ...] = ()
+    generation: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -134,6 +137,17 @@ class AgentDefinition:
                 )
 
         labels = _labels(payload.get("labels", {}))
+        raw_generation = payload.get("generation")
+        generation: dict[str, Any] | None = None
+        if raw_generation is not None:
+            if not isinstance(raw_generation, dict):
+                raise AgentDefinitionError(
+                    "generation must be a JSON object or null.")
+            try:
+                generation = normalize_generation(
+                    raw_generation, source=f"Agent definition '{name}' generation")
+            except GenerationError as exc:
+                raise AgentDefinitionError(str(exc)) from exc
         return cls(
             schema_version=schema_version,
             name=name,
@@ -150,6 +164,7 @@ class AgentDefinition:
             max_iterations=max_iterations,
             labels=labels,
             capabilities=capabilities,
+            generation=generation,
         )
 
 
@@ -356,6 +371,16 @@ def validate_agent_definition(
             "model": profile.model,
             "base_url": profile.base_url,
         }
+        try:
+            gen = resolve_generation(
+                profile=profile.generation,
+                definition=definition.generation,
+                backend=backend_for(profile.resolved_provider(), api_mode),
+            )
+            resolved["generation"] = gen.values
+            warnings.extend(gen.warnings)
+        except GenerationError as exc:
+            errors.append(str(exc))
     except ValueError as exc:
         errors.append(str(exc))
 
@@ -565,6 +590,7 @@ def build_agent_from_definition(
             definition.tools) if definition.tools is not None else None,
         workspace=workspace,
         restrict_workspace=True,
+        generation=definition.generation,
     )
     agent.run_metadata.update({
         "agent": definition.name,
