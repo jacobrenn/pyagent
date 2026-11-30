@@ -57,6 +57,7 @@ class AppConfig:
     bash_enabled: bool = True
     bash_readonly_mode: bool = False
     bash_timeout_default: int = 60
+    bash_timeout_max: int = 600
     bash_blocked_substrings: tuple[str, ...] = (
         "sudo ",
         "rm -",
@@ -179,6 +180,12 @@ class AppConfig:
                 os.getenv(
                     "PYAGENT_BASH_TIMEOUT_DEFAULT",
                     str(defaults.bash_timeout_default),
+                )
+            ),
+            bash_timeout_max=int(
+                os.getenv(
+                    "PYAGENT_BASH_TIMEOUT_MAX",
+                    str(defaults.bash_timeout_max),
                 )
             ),
             bash_blocked_substrings=_parse_csv_env(

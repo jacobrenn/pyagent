@@ -1140,6 +1140,15 @@ Built-in tools include:
 - `append_file`
 - `edit_file`
 
+Built-in tool behavior notes:
+
+- `search_text` matches literally and case-insensitively (it is not a regex search), returns at most `max_results` matching lines in total, and skips hidden files and directories. It uses ripgrep when available (which also honors `.gitignore`); otherwise a built-in fallback with the same literal matching semantics is used. Passing a single file as `path` searches that file directly. When more matches exist beyond the cap, a trailing marker notes it.
+- `read_file` output is capped (~12,000 characters). When the cap is hit, the output ends with a marker naming the `start_line` to continue from, and long outputs from any tool keep both the beginning and the end of the output (the middle is elided).
+- `list_files` and `find_files` skip hidden files/directories and common noise directories (`node_modules`, `__pycache__`, `venv`), and note when output was truncated by the result limit.
+- `write_file` and `edit_file` write atomically (temporary file + rename), so an interrupted write never leaves a truncated file.
+- Tool-call arguments are lightly coerced to the declared schema types (e.g. `"5"` → `5` for integer parameters; JSON strings parsed for array/object parameters). Files that fail validation return a clear error instead of failing inside the tool.
+- `bash` timeouts above `PYAGENT_BASH_TIMEOUT_MAX` are clamped (default `600`).
+
 Tool calling is enabled by default. Disable all model tool calling for a session with:
 
 ```bash
@@ -1732,6 +1741,7 @@ Compaction is lossy by design. If you log your runs, pre-compaction detail remai
 - `PYAGENT_BASH_ENABLED` — enable or disable bash execution; default `true` (when `false`, the bash tool remains registered but returns a disabled-by-configuration error)
 - `PYAGENT_BASH_READONLY_MODE` — restrict bash to read-only command prefixes
 - `PYAGENT_BASH_TIMEOUT_DEFAULT` — default bash timeout in seconds
+- `PYAGENT_BASH_TIMEOUT_MAX` — maximum bash timeout in seconds; larger per-call timeouts are clamped to this (default `600`)
 - `PYAGENT_BASH_BLOCKED_SUBSTRINGS` — comma-separated dangerous bash fragments to block
 - `PYAGENT_BASH_READONLY_PREFIXES` — comma-separated allowed prefixes in read-only mode
 - `PYAGENT_USER_TOOLS_ENABLED` — discover and register external tools under `~/.pyagent/tools/`; default `true`

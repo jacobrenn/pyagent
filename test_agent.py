@@ -68,15 +68,19 @@ from pyagent.scaffold import ScaffoldError, create_user_tool
 from pyagent.tools import (
     BUILTIN_ORIGIN,
     EXTERNAL_ORIGIN,
+    MAX_TOOL_OUTPUT_CHARS,
     ToolRegistry,
     ToolSpec,
+    _truncate,
     append_file,
     bash,
     create_default_tool_registry,
     edit_file,
     find_files,
     list_files,
+    read_file,
     search_text,
+    write_file,
 )
 # ... existing imports ...
 from pyagent.ui import ChatMessage, PyAgentApp
@@ -3478,6 +3482,327 @@ class ToolTests(unittest.TestCase):
             result = search_text("PyAgentApp", path=temp_dir, glob="*.py")
 
         self.assertIn("notes.py:2: PyAgentApp lives here", result)
+
+    def test_search_text_single_file_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "note.txt")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("hello world\nsecond line\n")
+
+            result = search_text("hello", path=path)
+            with mock.patch("pyagent.tools.shutil.which", return_value=None):
+                fallback_result = search_text("hello", path=path)
+
+        self.assertIn("note.txt:1: hello world", result)
+        self.assertIn("note.txt:1: hello world", fallback_result)
+
+    def test_search_text_treats_query_literally_and_case_insensitively(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with open(os.path.join(temp_dir, "sample.txt"), "w", encoding="utf-8") as file:
+                file.write("a.b literal\naxb not a literal match\nHELLO WORLD\n")
+
+            cases = [
+                ("a.b", ["a.b literal"], ["axb not a literal match"]),
+                ("hello", ["HELLO WORLD"], []),
+            ]
+            for query, expected, unexpected in cases:
+                for use_fallback in (False, True):
+                    if use_fallback:
+                        with mock.patch("pyagent.tools.shutil.which", return_value=None):
+                            result = search_text(query, path=temp_dir)
+                    else:
+                        result = search_text(query, path=temp_dir)
+                    for fragment in expected:
+                        self.assertIn(fragment, result)
+                    for fragment in unexpected:
+                        self.assertNotIn(fragment, result)
+
+    def test_search_text_query_starting_with_dash_is_not_a_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with open(os.path.join(temp_dir, "dash.txt"), "w", encoding="utf-8") as file:
+                file.write("-hello there\nunrelated\n")
+
+            result = search_text("-hello", path=temp_dir)
+            with mock.patch("pyagent.tools.shutil.which", return_value=None):
+                fallback_result = search_text("-hello", path=temp_dir)
+
+        for output in (result, fallback_result):
+            self.assertIn("dash.txt:1: -hello there", output)
+            self.assertNotIn("ripgrep", output.lower())
+
+    def test_search_text_enforces_global_max_results(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for index in range(5):
+                with open(os.path.join(temp_dir, f"file{index}.txt"), "w", encoding="utf-8") as file:
+                    file.write("matchme\n" * 10)
+
+            for use_fallback in (False, True):
+                if use_fallback:
+                    with mock.patch("pyagent.tools.shutil.which", return_value=None):
+                        result = search_text("matchme", path=temp_dir, max_results=7)
+                else:
+                    result = search_text("matchme", path=temp_dir, max_results=7)
+                lines = [line for line in result.splitlines() if line.strip()]
+                match_lines = [line for line in lines if not line.startswith("...")]
+                self.assertEqual(len(match_lines), 7)
+                self.assertTrue(
+                    any(line.startswith("... [showing first 7 matches")
+                        for line in lines),
+                    f"expected overflow marker, got: {result}",
+                )
+
+    def test_search_text_fallback_skips_hidden_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with open(os.path.join(temp_dir, ".hidden.txt"), "w", encoding="utf-8") as file:
+                file.write("secret-token\n")
+            with open(os.path.join(temp_dir, "visible.txt"), "w", encoding="utf-8") as file:
+                file.write("secret-token\n")
+
+            with mock.patch("pyagent.tools.shutil.which", return_value=None):
+                result = search_text("secret-token", path=temp_dir)
+
+        self.assertIn("visible.txt", result)
+        self.assertNotIn(".hidden.txt", result)
+
+    def test_find_files_skips_hidden_and_noise_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.makedirs(os.path.join(temp_dir, ".hidden"))
+            os.makedirs(os.path.join(temp_dir, "node_modules", "pkg"))
+            os.makedirs(os.path.join(temp_dir, "sub"))
+            for path in (
+                os.path.join(temp_dir, ".hidden", "secretmatch.txt"),
+                os.path.join(temp_dir, ".dotfile_match.txt"),
+                os.path.join(temp_dir, "node_modules", "pkg", "depmatch.txt"),
+                os.path.join(temp_dir, "sub", "visiblematch.txt"),
+            ):
+                with open(path, "w", encoding="utf-8") as file:
+                    file.write("x")
+
+            result = find_files("match", path=temp_dir)
+
+        self.assertIn("visiblematch.txt", result)
+        self.assertNotIn("secretmatch", result)
+        self.assertNotIn("depmatch", result)
+        self.assertNotIn(".dotfile_match", result)
+
+    def test_find_files_marks_overflow(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for index in range(10):
+                with open(os.path.join(temp_dir, f"match{index}.txt"), "w", encoding="utf-8") as file:
+                    file.write("x")
+
+            result = find_files("match", path=temp_dir, max_results=3)
+
+        lines = [line for line in result.splitlines() if line.strip()]
+        match_lines = [line for line in lines if not line.startswith("...")]
+        self.assertEqual(len(match_lines), 3)
+        self.assertTrue(any(line.startswith("... [showing first 3 matches") for line in lines))
+
+    def test_list_files_skips_hidden_and_noise_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.makedirs(os.path.join(temp_dir, ".git", "objects"))
+            os.makedirs(os.path.join(temp_dir, "node_modules"))
+            os.makedirs(os.path.join(temp_dir, "keep"))
+            for path in (
+                os.path.join(temp_dir, ".git", "objects", "abc123"),
+                os.path.join(temp_dir, "node_modules", "left-pad.js"),
+                os.path.join(temp_dir, "keep", "visible.txt"),
+                os.path.join(temp_dir, ".hidden_file.txt"),
+            ):
+                with open(path, "w", encoding="utf-8") as file:
+                    file.write("x")
+
+            result = list_files(temp_dir, max_depth=3)
+
+        self.assertIn("keep/", result)
+        self.assertIn("keep/visible.txt", result)
+        self.assertNotIn(".git", result)
+        self.assertNotIn("node_modules", result)
+        self.assertNotIn(".hidden_file.txt", result)
+
+    def test_list_files_stops_at_output_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for index in range(400):
+                with open(
+                    os.path.join(temp_dir, f"file-{index:04d}-with-a-longish-name.txt"),
+                    "w",
+                    encoding="utf-8",
+                ) as file:
+                    file.write("x")
+
+            result = list_files(temp_dir, max_depth=1)
+
+        self.assertIn("[truncated", result)
+        self.assertLessEqual(len(result), MAX_TOOL_OUTPUT_CHARS + 200)
+
+    def test_write_file_leaves_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "out.txt")
+            write_file(path, "hello")
+            write_file(path, "world")
+            leftovers = [name for name in os.listdir(temp_dir) if name.startswith(".pyagent-")]
+            with open(path, "r", encoding="utf-8") as file:
+                content = file.read()
+
+        self.assertEqual(content, "world")
+        self.assertEqual(leftovers, [])
+
+    def test_edit_file_leaves_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "out.txt")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("hello world\n")
+            edit_file(path, old_text="world", new_text="there")
+            leftovers = [name for name in os.listdir(temp_dir) if name.startswith(".pyagent-")]
+
+        self.assertEqual(leftovers, [])
+
+    def test_bash_rejects_invalid_timeout(self) -> None:
+        self.assertIn("integer", bash("echo hi", timeout="abc"))
+        self.assertIn("positive", bash("echo hi", timeout=0))
+        self.assertIn("positive", bash("echo hi", timeout=-5))
+
+    def test_bash_timeout_clamped_to_config_max(self) -> None:
+        config = AppConfig(bash_timeout_max=1, bash_blocked_substrings=())
+        result = bash("sleep 5", timeout=9999, config=config)
+        self.assertIn("timed out after 1 seconds", result)
+        self.assertIn("clamped", result)
+
+    def test_tool_registry_coerces_argument_types(self) -> None:
+        captured = {}
+
+        def handler(count: int, ratio: float, flag: bool, items: list, meta: dict) -> str:
+            captured.update(
+                count=count, ratio=ratio, flag=flag, items=items, meta=meta
+            )
+            return "ok"
+
+        spec = ToolSpec(
+            name="demo",
+            description="demo tool",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "count": {"type": "integer"},
+                    "ratio": {"type": "number"},
+                    "flag": {"type": "boolean"},
+                    "items": {"type": "array"},
+                    "meta": {"type": "object"},
+                },
+                "required": ["count"],
+            },
+            handler=handler,
+        )
+        registry = ToolRegistry(builtin_specs=[spec])
+
+        result = registry.execute(
+            "demo",
+            {
+                "count": "3",
+                "ratio": "1.5",
+                "flag": "yes",
+                "items": '["a", "b"]',
+                "meta": '{"k": "v"}',
+            },
+        )
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(captured["count"], 3)
+        self.assertEqual(captured["ratio"], 1.5)
+        self.assertIs(captured["flag"], True)
+        self.assertEqual(captured["items"], ["a", "b"])
+        self.assertEqual(captured["meta"], {"k": "v"})
+
+    def test_tool_registry_reports_missing_and_bad_arguments(self) -> None:
+        spec = ToolSpec(
+            name="demo",
+            description="demo tool",
+            parameters={
+                "type": "object",
+                "properties": {"count": {"type": "integer"}},
+                "required": ["count"],
+            },
+            handler=lambda count: f"count={count}",
+        )
+        registry = ToolRegistry(builtin_specs=[spec])
+
+        missing = registry.execute("demo", {})
+        bad = registry.execute("demo", {"count": "not-a-number"})
+
+        self.assertIn("missing required parameter 'count'", missing)
+        self.assertIn("count", bad)
+        self.assertIn("integer", bad)
+
+    def test_tool_registry_drops_null_optional_arguments(self) -> None:
+        captured = {}
+
+        def handler(required_arg: str, optional_arg: str = "default") -> str:
+            captured["optional_arg"] = optional_arg
+            return "ok"
+
+        spec = ToolSpec(
+            name="demo",
+            description="demo tool",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "required_arg": {"type": "string"},
+                    "optional_arg": {"type": "string"},
+                },
+                "required": ["required_arg"],
+            },
+            handler=handler,
+        )
+        registry = ToolRegistry(builtin_specs=[spec])
+
+        result = registry.execute("demo", {"required_arg": "x", "optional_arg": None})
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(captured["optional_arg"], "default")
+
+    def test_read_file_caps_large_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "big.txt")
+            with open(path, "w", encoding="utf-8") as file:
+                for line_number in range(2000):
+                    file.write(f"line {line_number} {'x' * 80}\n")
+
+            result = read_file(path)
+
+        self.assertLessEqual(len(result), MAX_TOOL_OUTPUT_CHARS + 200)
+        self.assertIn("[truncated", result)
+        self.assertIn("start_line=", result)
+        self.assertIn("1: line 0 ", result)
+
+    def test_read_file_start_line_skips_earlier_content(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "many.txt")
+            with open(path, "w", encoding="utf-8") as file:
+                for line_number in range(20000):
+                    file.write(f"line {line_number}\n")
+
+            result = read_file(path, start_line=19998)
+
+        self.assertIn("19998: line 19997", result)
+        self.assertIn("20000: line 19999", result)
+        self.assertNotIn("line 100\n", result)
+        self.assertNotIn("[truncated", result)
+
+    def test_read_file_rejects_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = read_file(temp_dir)
+
+        self.assertIn("directory", result)
+
+    def test_truncate_keeps_head_and_tail(self) -> None:
+        text = "H" * 6000 + "M" * 6000 + "T" * 6000
+
+        truncated = _truncate(text, 1000)
+
+        self.assertTrue(truncated.startswith("H" * 500))
+        self.assertTrue(truncated.endswith("T" * 500))
+        self.assertIn("truncated 17000 characters", truncated)
+        self.assertEqual(_truncate("short", 1000), "short")
 
     def test_edit_file_supports_multiple_replacements(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
