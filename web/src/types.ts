@@ -39,12 +39,16 @@ export interface Skill {
   preview: string;
   path: string;
   error: string | null;
+  description?: string;
+  trust?: string;
+  diagnostics?: string[];
 }
 
 export interface SkillsResponse {
   cwd: string;
   user_dir: string;
   skills: Skill[];
+  diagnostics?: string[];
 }
 
 export interface ToolInfo {

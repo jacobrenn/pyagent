@@ -23,6 +23,8 @@ count (when available) calibrates the local char/token estimate.
 
 from __future__ import annotations
 
+from .skills import is_skill_content_message
+
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -314,6 +316,9 @@ def _prune_old_tool_outputs(
             continue
         if message.get("role") != "tool":
             continue
+        if is_skill_content_message(message):
+            # Skill instructions are durable behavioral guidance; never prune.
+            continue
         content = message.get("content")
         if not isinstance(content, str):
             continue
@@ -366,7 +371,11 @@ def manage_context(
         return history, report
 
     # Stage 2: summarize the fold between the pinned prefix and the recent window.
-    middle_indices = [i for i in range(pin_end, len(history)) if i not in keep]
+    middle_indices = [
+        i
+        for i in range(pin_end, len(history))
+        if i not in keep and not is_skill_content_message(history[i])
+    ]
     if middle_indices:
         middle = [history[i] for i in middle_indices]
         previous_summary = None
@@ -413,6 +422,10 @@ def manage_context(
                 continue
             if any(_is_compaction_marker(history[i]) for i in range(start, end)):
                 # Never drop the summary; drop the next block instead.
+                continue
+            if any(is_skill_content_message(history[i])
+                   for i in range(start, end)):
+                # Skill instructions are durable guidance; never drop.
                 continue
             target_block = (start, end)
             break

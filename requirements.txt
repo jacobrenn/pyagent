@@ -8,3 +8,4 @@ openai>=2.14.0
 httpx
 uv
 mcp>=2.0
+PyYAML>=6.0

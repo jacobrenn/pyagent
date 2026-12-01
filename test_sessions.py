@@ -344,19 +344,21 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(restored.agent.restrict_workspace)
 
     def test_skills_use_live_contents_and_survive_tui_context_reload(self):
-        skills = self.root / "skills"
-        skills.mkdir()
-        skill = skills / "guide.md"
-        skill.write_text("Old skill instructions")
+        skills = self.root / "skills" / "guide"
+        skills.mkdir(parents=True)
+        skill = skills / "SKILL.md"
+        skill.write_text(
+            "---\nname: guide\ndescription: Guide skill.\n---\n\nOld skill instructions")
         source = self.saved()
         self.rewrite(source, lambda log: log[0]["attributes"]["metadata"].update(
-            skills=["project:skills/guide.md"]))
-        skill.write_text("New skill instructions")
+            skills=["project:guide"]))
+        skill.write_text(
+            "---\nname: guide\ndescription: Guide skill.\n---\n\nNew skill instructions")
         restored = self.restore(source.run_id)
         self.assertIn("New skill instructions",
                       restored.agent.messages[0]["content"])
         app = PyAgentApp(resumed_session=restored)
-        self.assertEqual(app.loaded_user_skills, ["project:skills/guide.md"])
+        self.assertEqual(app.loaded_user_skills, ["project:guide"])
         app._reload_context_details()
         self.assertIn("New skill instructions",
                       app.agent.messages[0]["content"])
@@ -368,7 +370,7 @@ class SessionTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.restore(source.run_id, **kwargs)
         self.rewrite(source, lambda log: log[0]["attributes"]["metadata"].update(
-            skills=["project:skills/missing.md"]))
+            skills=["project:missing"]))
         with self.assertRaisesRegex(SessionError, "skill"):
             self.restore(source.run_id)
         self.assertEqual(len(self.store.list()), 1)

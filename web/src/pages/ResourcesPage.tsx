@@ -372,7 +372,7 @@ function SkillsInventory({
       <InventoryHeader
         title="Skills"
         count={skills.length}
-        meta="User skills are manageable; project skills are read-only"
+        meta="User skills are manageable; project skills are read-only and auto-trusted"
       />
       <div class="inventory-filter">
         <label>
@@ -389,9 +389,13 @@ function SkillsInventory({
             <div>
               <strong>{skill.title || skill.label}</strong>
               <StatusBadge state={skill.scope} />
+              {skill.trust === "project-auto" && <StatusBadge state="auto-trusted" />}
             </div>
             <p>{skill.error || skill.preview || skill.path}</p>
             <code>{skill.id}</code>
+            {(skill.diagnostics ?? []).map((diag) => (
+              <p key={diag} class="resource-diagnostic">warning: {diag}</p>
+            ))}
           </div>
           {skill.scope === "user" && (
             <div class="row-actions">

@@ -7,6 +7,7 @@ import shutil
 from urllib import error as urlerror
 from urllib import parse, request
 
+from .skills import SKILL_FILENAME, SKILL_NAME_RE, parse_skill_document
 from .user_runtime import (
     ensure_user_subdir,
     resolve_user_dir,
@@ -48,8 +49,9 @@ SKILL_KIND = ResourceKind(
     name="skill",
     directory_name="skills",
     default_suffix=".md",
-    allowed_suffixes=(".md", ".skill"),
-    include_patterns=("*.md", "*.skill"),
+    # Skills are directories containing a SKILL.md (Agent Skills format).
+    allowed_suffixes=(".md",),
+    include_patterns=("SKILL.md",),
 )
 
 TOOL_KIND = ResourceKind(
@@ -274,6 +276,9 @@ def _candidate_remove_names(kind: ResourceKind, target: str) -> list[str]:
         return []
     normalized = Path(cleaned).as_posix()
     names = [normalized]
+    if kind is SKILL_KIND:
+        names.append(f"{normalized}/{SKILL_FILENAME}")
+        return names
     if Path(normalized).suffix == "":
         names.extend(
             f"{normalized}{suffix}" for suffix in kind.allowed_suffixes)
@@ -285,7 +290,14 @@ def resolve_resource(kind: ResourceKind, target: str, *, user_dir: str | os.Path
     if not candidates:
         return None
     for resource in list_resources(kind, user_dir=user_dir):
-        if resource.label in candidates or Path(resource.label).name in candidates:
+        if resource.label in candidates:
+            return resource
+        if kind is SKILL_KIND:
+            # Allow removing a skill by directory name ("name" -> "name/SKILL.md").
+            if resource.label == f"{target.strip().strip('/')}/{SKILL_FILENAME}":
+                return resource
+            continue
+        if Path(resource.label).name in candidates:
             return resource
     return None
 
@@ -296,8 +308,157 @@ def remove_resource(kind: ResourceKind, target: str, *, user_dir: str | os.PathL
         root = resource_dir(kind, user_dir)
         raise ValueError(
             f"No {kind.name} named {target!r} was found under {root}.")
+    root = Path(resource_dir(kind, user_dir)).resolve()
+    if (
+        kind is SKILL_KIND
+        and resource.path.name == SKILL_FILENAME
+        and resource.path.parent.parent == root
+    ):
+        try:
+            shutil.rmtree(resource.path.parent)
+        except OSError as exc:
+            raise ValueError(
+                f"Could not remove skill directory {resource.path.parent}: {exc}") from exc
+        return resource.path.parent
     try:
         resource.path.unlink()
     except OSError as exc:
         raise ValueError(f"Could not remove {resource.path}: {exc}") from exc
     return resource.path
+
+
+# ── Skills (Agent Skills format) ─────────────────────────────────────────
+
+_MAX_SKILL_FILES = 2000
+_MAX_SKILL_FILE_BYTES = 10 * 1024 * 1024
+_MAX_SKILL_TOTAL_BYTES = 50 * 1024 * 1024
+_SKILL_DIR_IGNORE = {".git", ".hg", ".svn",
+                     "node_modules", "__pycache__", ".venv", "venv"}
+
+
+def _parse_skill_bytes(data: bytes, *, origin: str) -> dict:
+    from .skills import SKILL_NAME_RE, SkillError, parse_skill_document
+
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"{origin}: skill must be UTF-8 encoded: {exc}") from exc
+    try:
+        fields, _body = parse_skill_document(text, origin=origin)
+    except SkillError as exc:
+        raise ValueError(str(exc)) from exc
+    name = fields["name"]
+    if not SKILL_NAME_RE.match(name):
+        raise ValueError(
+            f"{origin}: skill name {name!r} is not valid; use lowercase letters, "
+            "digits and single hyphens (e.g. 'pdf-processing')")
+    return fields
+
+
+def install_skill_source(
+    source: str,
+    *,
+    user_dir: str | os.PathLike[str] | None = None,
+    force: bool = False,
+    name: str | None = None,
+) -> ResourceInstallResult:
+    """Install a skill from a directory, local file, or URL.
+
+    Skills are directories containing a ``SKILL.md`` with YAML frontmatter
+    (the Agent Skills format). Installing a single file is only supported
+    when that file is itself a valid ``SKILL.md`` (it will be installed as
+    ``skills/<name>/SKILL.md``).
+    """
+    from .skills import SKILL_FILENAME
+
+    src = str(source).strip()
+    if not src:
+        raise ValueError("Source must not be empty.")
+    root = ensure_user_subdir(resource_dir(SKILL_KIND, user_dir))
+
+    def _check_dest(skill_name: str) -> Path:
+        if name is not None and name != skill_name:
+            raise ValueError(
+                f"Requested name {name!r} does not match the skill's "
+                f"frontmatter name {skill_name!r}; the install directory is "
+                "named after the skill.")
+        if not SKILL_NAME_RE.match(skill_name):
+            raise ValueError(
+                f"Skill name {skill_name!r} is not valid; use lowercase letters, "
+                "digits and single hyphens (e.g. 'pdf-processing')")
+        dest = root / skill_name
+        if dest.exists():
+            if not force:
+                raise ValueError(
+                    f"Destination already exists: {dest}. Use force/--force to overwrite.")
+            shutil.rmtree(dest)
+        return dest
+
+    def _write(dest: Path, files: dict[str, bytes], src_desc: str) -> ResourceInstallResult:
+        total = 0
+        for rel, data in files.items():
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            total += len(data)
+        return ResourceInstallResult(
+            source=src_desc, destination=dest, bytes_written=total)
+
+    def _read_skill_files(base: Path) -> dict[str, bytes]:
+        files: dict[str, bytes] = {}
+        total = 0
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in _SKILL_DIR_IGNORE and not d.startswith(".")
+            ]
+            for filename in sorted(filenames):
+                if filename.startswith("."):
+                    continue
+                full = Path(dirpath) / filename
+                rel = full.relative_to(base).as_posix()
+                try:
+                    size = full.stat().st_size
+                except OSError as exc:
+                    raise ValueError(f"Could not read {full}: {exc}") from exc
+                if size > _MAX_SKILL_FILE_BYTES:
+                    raise ValueError(
+                        f"{rel}: files larger than {_MAX_SKILL_FILE_BYTES} bytes are not supported")
+                total += size
+                if len(files) >= _MAX_SKILL_FILES:
+                    raise ValueError(
+                        f"Skill directory has more than {_MAX_SKILL_FILES} files")
+                if total > _MAX_SKILL_TOTAL_BYTES:
+                    raise ValueError(
+                        f"Skill exceeds the {_MAX_SKILL_TOTAL_BYTES // (1024 * 1024)} MB install limit")
+                files[rel] = full.read_bytes()
+        return files
+
+    if _is_url(src):
+        data = _read_source(src)
+        fields = _parse_skill_bytes(data, origin=src)
+        dest = _check_dest(fields["name"])
+        return _write(dest, {SKILL_FILENAME: data}, src)
+
+    path = Path(src).expanduser()
+    if not path.exists():
+        raise ValueError(f"Source does not exist: {path}")
+    if path.is_dir():
+        skill_md = path / SKILL_FILENAME
+        if not skill_md.is_file():
+            raise ValueError(
+                f"{path} is not a skill: missing {SKILL_FILENAME}. "
+                "Skills are directories containing a SKILL.md file "
+                "(see https://agentskills.io).")
+        data = skill_md.read_bytes()
+        fields = _parse_skill_bytes(data, origin=str(skill_md))
+        dest = _check_dest(fields["name"])
+        files = _read_skill_files(path)
+        return _write(dest, files, str(path))
+
+    # Single file: only valid if it is itself a SKILL.md document.
+    data = path.read_bytes()
+    fields = _parse_skill_bytes(data, origin=str(path))
+    dest = _check_dest(fields["name"])
+    return _write(dest, {SKILL_FILENAME: data}, str(path))

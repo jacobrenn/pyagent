@@ -23,9 +23,7 @@ from .model_profiles import ModelProfile, default_base_url_for_provider
 from .project_context import (
     GLOBAL_SCOPE,
     PROJECT_SCOPE,
-    list_available_skills,
     load_full_context,
-    resolve_available_skill,
 )
 from .scaffold import ScaffoldError, create_user_tool
 from .tools import BUILTIN_ORIGIN, EXTERNAL_ORIGIN, MCP_ORIGIN
@@ -959,14 +957,6 @@ class PyAgentApp(App):
             "- `/tools open <name>` — print the absolute path to a tool script"
         )
 
-    def _skills_usage_text(self) -> str:
-        return (
-            "Usage:\n"
-            "- `/skills list` — show available user and project skills\n"
-            "- `/skills load <id-or-path>` — load a skill into the system prompt for this session\n"
-            "- `/skills unload <id-or-path>` — unload a previously loaded skill from the system prompt"
-        )
-
     def _reload_context_details(self) -> str:
         previous_files = set(self.agent.project_context_files)
         self.project_context, self.context_sources = load_full_context(
@@ -993,74 +983,6 @@ class PyAgentApp(App):
                 "Reloaded instruction context. No user-global defaults, project AGENTS.md, or explicitly loaded skills were found."
             ]
         return "\n\n".join(details)
-
-    def _handle_skills_command(self, args: list[str]) -> bool:
-        if not args or args[0].lower() == "list":
-            available = list_available_skills(
-                self.agent.workspace, user_dir=self.agent.config.user_dir
-            )
-            loaded = set(self.loaded_user_skills)
-            lines = [
-                f"User skills directory: `{self.agent.config.user_dir}/skills/`",
-                "Project skills: `*.skill`, `skills/**/*.md`, `skills/**/*.skill`",
-                f"Loaded into system prompt this session: `{len(loaded)}`",
-                "",
-                "Available skills:",
-            ]
-            if available:
-                for skill in available:
-                    marker = " (loaded)" if skill.id in loaded else ""
-                    title = skill.title or skill.label
-                    lines.append(f"- `{skill.id}` — {title}{marker}")
-                    if skill.preview:
-                        lines.append(f"  preview: {skill.preview}")
-                    if skill.error:
-                        lines.append(f"  error: {skill.error}")
-            else:
-                lines.append("- _none_")
-            self._add_system_note("\n".join(lines))
-            return True
-
-        action = args[0].lower()
-        if action not in {"load", "unload"} or len(args) != 2:
-            self._add_system_note(self._skills_usage_text())
-            return True
-
-        requested = args[1]
-        resolved = resolve_available_skill(
-            requested,
-            self.agent.workspace,
-            user_dir=self.agent.config.user_dir,
-        )
-        if resolved is None:
-            self._add_system_note(
-                f"No skill named `{requested}` was found. Use `/skills list` to see available scoped skill IDs."
-            )
-            return True
-
-        skill_id = resolved.id
-        if action == "load":
-            if skill_id in self.loaded_user_skills:
-                self._add_system_note(f"Skill `{skill_id}` is already loaded.")
-                return True
-            self.loaded_user_skills.append(skill_id)
-            self._add_system_note(
-                f"Loaded skill `{skill_id}` into the system prompt for this session.\n\n{self._reload_context_details()}"
-            )
-            self._set_status(self._ready_status())
-            return True
-
-        if skill_id not in self.loaded_user_skills:
-            self._add_system_note(
-                f"Skill `{skill_id}` is not currently loaded.")
-            return True
-        self.loaded_user_skills = [
-            name for name in self.loaded_user_skills if name != skill_id]
-        self._add_system_note(
-            f"Unloaded skill `{skill_id}` from the system prompt for this session.\n\n{self._reload_context_details()}"
-        )
-        self._set_status(self._ready_status())
-        return True
 
     def _format_tools_list(self) -> str:
         registry = self.agent.tool_registry
@@ -1576,9 +1498,6 @@ class PyAgentApp(App):
         if command == "/context":
             self._add_system_note(self._context_status_text())
             return True
-
-        if command == "/skills":
-            return self._handle_skills_command(args)
 
         if command == "/reload_profiles":
             try:

@@ -15,7 +15,6 @@ from .tools import BUILTIN_ORIGIN, EXTERNAL_ORIGIN, MCP_ORIGIN
 from .project_context import (
     GLOBAL_SCOPE,
     PROJECT_SCOPE,
-    list_available_skills,
     load_full_context,
     resolve_available_skill,
 )
@@ -587,34 +586,53 @@ def _reload_context_state(app: PyAgentApp) -> None:
 
 def handle_skills(app: PyAgentApp, args: list[str]) -> bool:
     if not args or args[0].lower() == "list":
-        skills = list_available_skills(
-            app.agent.workspace, user_dir=app.agent.config.user_dir)
+        from .skills import discover_skills
+
+        discovery = discover_skills(
+            app.agent.workspace, user_dir=app.agent.config.user_dir,
+            include_invalid=True)
+        skills = list(discovery.skills)
         loaded = set(app.loaded_user_skills)
+        has_project = any(s.scope == "project" for s in skills)
         lines = [
             f"User skills directory: `{app.agent.config.user_dir}/skills/`",
-            "Project skills: `*.skill`, `skills/**/*.md`, `skills/**/*.skill`",
+            "Project skills (`.pyagent/skills/`, `.agents/skills/`, `skills/`): auto-trusted for this workspace — review them before activating",
             f"Loaded into system prompt this session: `{len(loaded)}`",
             "",
             "Available skills:",
         ]
         if not skills:
             lines.append("- _none found_")
-        else:
-            for skill in skills:
-                marker = " (loaded)" if skill.id in loaded else ""
-                lines.append(
-                    f"- `{skill.id}` — {skill.title or skill.label}{marker}")
-                if skill.preview:
-                    lines.append(f"  preview: {skill.preview}")
-                if skill.error:
-                    lines.append(f"  error: {skill.error}")
+        for skill in skills:
+            marker = " (loaded)" if skill.id in loaded else ""
+            trust = " [project: auto-trusted]" if skill.scope == "project" else ""
+            lines.append(f"- `{skill.id}`{trust}{marker}")
+            if skill.description:
+                lines.append(f"  {skill.description}")
+            if skill.error:
+                lines.append(f"  error: {skill.error}")
+            for diag in skill.diagnostics:
+                lines.append(f"  warning: {diag}")
+        for diag in discovery.diagnostics:
+            lines.append(f"note: {diag}")
+        if has_project:
+            lines += [
+                "",
+                "Project skills are auto-trusted (no confirmation prompt) because they "
+                "come from the current checkout — review their contents before loading.",
+            ]
+        lines += [
+            "",
+            "The model activates skills on demand via the `activate_skill` tool. "
+            "`/skills load <id>` eagerly inlines a skill for the whole session.",
+        ]
         app._add_system_note("\n".join(lines))
         return True
 
     action = args[0].lower()
     if action not in {"load", "unload"}:
         app._add_system_note(
-            "Usage: `/skills list`, `/skills load <id-or-path>`, or `/skills unload <id-or-path>`")
+            "Usage: `/skills list`, `/skills load <id>`, or `/skills unload <id>`")
         return True
     if len(args) != 2:
         app._add_system_note(f"Usage: `/skills {action} <id-or-path>`")

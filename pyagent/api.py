@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import threading
 from typing import Any
 from urllib import parse
@@ -34,7 +35,7 @@ from .mcp_config import (
     upsert_server,
     validate_server_name,
 )
-from .project_context import list_available_skills
+from .skills import discover_skills
 from .profile_views import profile_to_dict
 from .session_views import saved_run_summary
 from .tool_report import tools_report
@@ -47,6 +48,7 @@ from .resources import (
     ResourceKind,
     install_resource,
     install_resource_bytes,
+    install_skill_source,
     list_resources,
     remove_resource,
     resolve_resource,
@@ -316,6 +318,9 @@ class SkillInfo(BaseModel):
     title: str
     preview: str
     path: str
+    description: str = ""
+    trust: str = "user"
+    diagnostics: list[str] = []
     error: str | None = None
 
 
@@ -323,6 +328,7 @@ class SkillsResponse(BaseModel):
     cwd: str
     user_dir: str
     skills: list[SkillInfo]
+    diagnostics: list[str] = []
 
 
 class ToolRunnerInfo(BaseModel):
@@ -1176,7 +1182,8 @@ def list_skills(cwd: str | None = None) -> SkillsResponse:
     base_cwd = str(Path(cwd or os.getcwd()).expanduser().resolve())
     config = AppConfig.from_env()
     try:
-        available = list_available_skills(base_cwd, user_dir=config.user_dir)
+        discovery = discover_skills(base_cwd, user_dir=config.user_dir,
+                                    include_invalid=True)
     except OSError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return SkillsResponse(
@@ -1190,16 +1197,50 @@ def list_skills(cwd: str | None = None) -> SkillsResponse:
                 title=skill.title,
                 preview=skill.preview,
                 path=str(skill.path),
+                description=skill.description,
+                trust=skill.trust,
+                diagnostics=list(skill.diagnostics),
                 error=skill.error,
             )
-            for skill in available
+            for skill in discovery.skills
         ],
+        diagnostics=list(discovery.diagnostics),
     )
 
 
 @app.post("/skills/install", response_model=ResourceInstallResponse)
 async def install_skill(request: Request) -> ResourceInstallResponse:
-    return await _install_managed_resource(SKILL_KIND, request)
+    parsed = await _parse_install_request(request)
+    try:
+        if parsed.source_url is not None:
+            result = install_skill_source(
+                parsed.source_url, name=parsed.name, force=parsed.force)
+        else:
+            payload = parsed.upload_bytes or b""
+            source_name = parsed.upload_name or "SKILL.md"
+            with tempfile.NamedTemporaryFile(
+                suffix="-" + Path(source_name).name, delete=False
+            ) as handle:
+                handle.write(payload)
+                temp_path = Path(handle.name)
+            try:
+                result = install_skill_source(
+                    str(temp_path), name=parsed.name, force=parsed.force)
+            finally:
+                temp_path.unlink(missing_ok=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return ResourceInstallResponse(
+        kind=SKILL_KIND.name,
+        label=result.destination.name,
+        path=str(result.destination),
+        bytes_written=result.bytes_written,
+        message=(
+            f"Installed skill `{result.destination.name}` to {result.destination} "
+            f"({result.bytes_written} bytes)"
+        ),
+    )
 
 
 @app.delete("/skills/{name:path}", response_model=ResourceActionResponse)

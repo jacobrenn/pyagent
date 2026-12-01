@@ -1,4 +1,7 @@
-# Tools skill
+---
+name: tools
+description: Use when changing pyagent/tools.py, tool registration, or tool behavior exposed to the model; covers built-in vs user tools and registry conventions.
+---
 
 Use this skill when changing `pyagent/tools.py`, tool registration, or tool behavior exposed to the model.
 

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import AppConfig
-from .project_context import AvailableSkill, list_available_skills, resolve_available_skill
 
 
 MAX_TOOL_OUTPUT_CHARS = 12_000
@@ -617,7 +616,8 @@ def _search_text_with_ripgrep(
     back to the Python implementation rather than silently reporting an
     error or ripgrep's diagnostic output as search results.
     """
-    command, cwd = _ripgrep_command(ripgrep, query, base_path, glob, max_results)
+    command, cwd = _ripgrep_command(
+        ripgrep, query, base_path, glob, max_results)
     try:
         result = subprocess.run(
             command, capture_output=True, text=True, cwd=cwd, timeout=30)
@@ -892,6 +892,7 @@ def _default_builtin_specs(
     *,
     workspace: str | os.PathLike[str] | None = None,
     restrict_workspace: bool = False,
+    skill_session=None,
 ) -> list[ToolSpec]:
     workspace_path = Path(workspace).expanduser(
     ).resolve() if workspace is not None else None
@@ -967,7 +968,7 @@ def _default_builtin_specs(
             new_text=new_text,
         )
 
-    return [
+    specs = [
         ToolSpec(
             name="bash",
             description=(
@@ -1149,8 +1150,13 @@ def _default_builtin_specs(
                 "required": ["path"],
             },
             handler=edit_file_handler,
-        )
+        ),
     ]
+    if skill_session is not None:
+        from .skills import activate_skill_tool_spec
+
+        specs.append(activate_skill_tool_spec(skill_session))
+    return specs
 
 
 def create_default_tool_registry(
@@ -1160,6 +1166,7 @@ def create_default_tool_registry(
     mcp_specs: list[ToolSpec] | None = None,
     workspace: str | os.PathLike[str] | None = None,
     restrict_workspace: bool = False,
+    skill_session=None,
 ) -> ToolRegistry:
     runtime_config = config or AppConfig.from_env()
     builtin_specs = (
@@ -1167,6 +1174,7 @@ def create_default_tool_registry(
             runtime_config,
             workspace=workspace,
             restrict_workspace=restrict_workspace,
+            skill_session=skill_session,
         )
         if runtime_config.builtin_tools_enabled
         else []

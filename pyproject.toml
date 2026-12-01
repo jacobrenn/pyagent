@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyagent-harness"
-version = "0.17.4"
+version = "0.18.0"
 description = "A lightweight agent harness built with Textual and a configurable multi-provider backend"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,7 +17,8 @@ dependencies = [
   "pydantic-core>=2.46.4",
   "openai>=2.14.0",
   "uv",
-  "mcp>=2.0"
+  "mcp>=2.0",
+  "PyYAML>=6.0"
 ]
 authors = [{name = "Jacob Renn"}]
 keywords = ["agent", "tui", "coding-assistant", "textual", "llm"]

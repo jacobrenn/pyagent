@@ -1,4 +1,7 @@
-# Testing skill
+---
+name: testing
+description: Use when changing PyAgent logic - running the right checks and verifying agent loop, tools, config, profiles, and project-context behavior.
+---
 
 Use this skill when changing logic in the agent loop, tools, config, model profiles, provider clients, project-context loading, or user-facing behavior.
 

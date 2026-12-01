@@ -77,8 +77,8 @@ def _validate_skills(
         missing_list = ", ".join(missing)
         raise CliError(
             f"Unknown skill(s): {missing_list}\n"
-            "Skills must be specified as scoped IDs (user:<path> or project:<path>) "
-            "or as existing user-skill paths relative to ~/.pyagent/skills/.",
+            "Skills must be specified as scoped IDs (user:<name> or project:<name>) "
+            "or as bare skill names (project skills take precedence).",
             code="unknown_skill",
             exit_code=EXIT_USAGE,
         )
@@ -700,12 +700,21 @@ def _handle_resource_command(args: argparse.Namespace) -> Result:
         return _result(command, data, lambda: _resource_human_list(args.command))
 
     if action == "install":
-        result = install_resource(
-            kind,
-            args.source,
-            name=args.name,
-            force=args.force,
-        )
+        if kind.name == "skill":
+            from .resources import install_skill_source
+
+            result = install_skill_source(
+                args.source,
+                name=args.name,
+                force=args.force,
+            )
+        else:
+            result = install_resource(
+                kind,
+                args.source,
+                name=args.name,
+                force=args.force,
+            )
         data = {
             "kind": kind.name,
             "label": result.destination.name,
@@ -760,31 +769,48 @@ def _skill_entry(skill: Any) -> dict[str, Any]:
         "label": skill.label,
         "title": skill.title,
         "preview": skill.preview,
+        "description": skill.description,
+        "trust": skill.trust,
+        "diagnostics": list(skill.diagnostics),
         "error": skill.error,
         "path": str(skill.path),
     }
 
 
 def _handle_skills_list(args: argparse.Namespace) -> Result:
-    from .project_context import list_available_skills
+    from .skills import discover_skills
 
     cwd = args.cwd or os.getcwd()
-    skills = list_available_skills(cwd)
+    discovery = discover_skills(cwd, include_invalid=True)
+    skills = list(discovery.skills)
     if getattr(args, "user_only", False):
         skills = [s for s in skills if s.scope == "user"]
+    has_project = any(s.scope == "project" for s in skills)
     data = {
         "cwd": cwd,
         "skills": [_skill_entry(skill) for skill in skills],
+        "diagnostics": list(discovery.diagnostics),
+        "project_skills_auto_trusted": has_project,
     }
 
     def human() -> str:
-        if not skills:
-            return f"No skills found (cwd: {cwd})."
         lines = [f"Available skills (cwd: {cwd}):"]
+        if not skills:
+            lines.append("(none found)")
         for skill in skills:
+            trust = " · project (auto-trusted)" if skill.scope == "project" else ""
             marker = f"  error: {skill.error}" if skill.error else ""
-            title = f" — {skill.title}" if skill.title and skill.title != skill.label else ""
-            lines.append(f"- {skill.id}{title}{marker}")
+            lines.append(f"- {skill.id}{trust}{marker}")
+            if skill.description:
+                lines.append(f"    {skill.description}")
+            for diag in skill.diagnostics:
+                lines.append(f"    warning: {diag}")
+        for diag in discovery.diagnostics:
+            lines.append(f"note: {diag}")
+        if has_project:
+            lines.append(
+                "note: project skills are auto-trusted for this workspace but "
+                "come from the current checkout — review them before activating.")
         return "\n".join(lines)
 
     return _result("skills.list", data, human)
@@ -2127,13 +2153,22 @@ def _build_parser() -> argparse.ArgumentParser:
             help=f"Install a {singular} from a local file or URL",
             parents=[common],
         )
+        if name == "skills":
+            source_help = (
+                "Skill directory (containing SKILL.md), a SKILL.md file, "
+                "or an HTTP(S) URL to one"
+            )
+            name_help = "Must match the skill's frontmatter name (rarely needed)"
+        else:
+            source_help = "Local file path or URL to install"
+            name_help = f"Destination filename to use under ~/.pyagent/{name}/"
         install_parser.add_argument(
             "source",
-            help="Local file path or URL to install",
+            help=source_help,
         )
         install_parser.add_argument(
             "--name",
-            help=f"Destination filename to use under ~/.pyagent/{name}/",
+            help=name_help,
         )
         install_parser.add_argument(
             "--force",

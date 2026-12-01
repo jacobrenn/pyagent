@@ -18,6 +18,7 @@ from .compaction import (
 from .config import AppConfig, SYSTEM_PROMPT
 from .extensions import Ctx, EventBus, NoOpLog
 from .mcp_runtime import McpDiscoveryResult, get_mcp_manager
+from .skills import SkillSession
 from .external_tools import (
     DiscoveryResult,
     build_external_tool_specs,
@@ -95,6 +96,11 @@ class Agent:
         self._active_run_generator: _RunIterator | None = None
         self.workspace = Path(workspace or os.getcwd()).expanduser().resolve()
         self.restrict_workspace = restrict_workspace
+        self.skill_session = SkillSession(
+            self.workspace,
+            self.config.user_dir,
+            on_activate=self._record_skill_activation,
+        )
         self.allowed_tools = frozenset(
             allowed_tools) if allowed_tools is not None else None
         self.profile_store: ProfileStore = load_profile_store(
@@ -224,7 +230,13 @@ class Agent:
             mcp_specs=mcp_specs,
             workspace=self.workspace,
             restrict_workspace=self.restrict_workspace,
+            skill_session=self.skill_session,
         )
+
+    def _record_skill_activation(self, name: str) -> None:
+        activated = self.run_metadata.setdefault("skills_activated", [])
+        if name not in activated:
+            activated.append(name)
 
     def _apply_tool_policy(self, registry: ToolRegistry) -> ToolRegistry:
         if self.allowed_tools is None:
@@ -500,6 +512,9 @@ class Agent:
 
     def reset(self) -> None:
         self.parent_run_id = None
+        session = getattr(self, "skill_session", None)
+        if session is not None:
+            session.clear()
         self._system_prompt_base_value = self._system_prompt_base()
         self.messages: list[dict[str, Any]] = []
         self._token_calibration = 1.0

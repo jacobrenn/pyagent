@@ -54,7 +54,7 @@ def runtime_metadata(agent: Any) -> dict[str, Any]:
             )
         },
         "generation": generation_values(agent),
-        **{key: agent.run_metadata[key] for key in ("agent", "agent_revision", "skills")
+        **{key: agent.run_metadata[key] for key in ("agent", "agent_revision", "skills", "skills_activated")
            if key in agent.run_metadata},
     }
 

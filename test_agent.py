@@ -58,12 +58,12 @@ from pyagent.project_context import (
     GLOBAL_SCOPE,
     PROJECT_SCOPE,
     discover_project_instruction_files,
-    discover_project_skill_files,
     discover_user_global_instruction_files,
     load_full_context,
     load_project_context,
-    resolve_user_skill,
+    resolve_available_skill,
 )
+from pyagent.skills import discover_skills
 from pyagent.scaffold import ScaffoldError, create_user_tool
 from pyagent.tools import (
     BUILTIN_ORIGIN,
@@ -116,7 +116,7 @@ class AgentDefinitionStoreTests(unittest.TestCase):
                 {
                     "name": "reviewer",
                     "description": "Reviews code",
-                    "skills": ["review.md", "review.md"],
+                    "skills": ["review", "review"],
                     "tools": ["read_file", "search_text"],
                     "labels": {"team": "engineering"},
                 }
@@ -126,7 +126,7 @@ class AgentDefinitionStoreTests(unittest.TestCase):
             )
 
             self.assertEqual(created.revision, 1)
-            self.assertEqual(created.skills, ("review.md",))
+            self.assertEqual(created.skills, ("review",))
             self.assertEqual(updated.revision, 2)
             self.assertEqual(store.get("reviewer").description,
                              "Reviews Python code")
@@ -165,9 +165,10 @@ class AgentDefinitionStoreTests(unittest.TestCase):
             user_dir = base / "user"
             project = base / "project"
             project.mkdir()
-            (user_dir / "skills").mkdir(parents=True)
-            (user_dir / "skills" / "review.md").write_text(
-                "Review carefully.", encoding="utf-8"
+            (user_dir / "skills" / "review").mkdir(parents=True)
+            (user_dir / "skills" / "review" / "SKILL.md").write_text(
+                "---\nname: review\ndescription: Review code changes carefully.\n---\n\nReview carefully.\n",
+                encoding="utf-8",
             )
             profiles = base / "profiles.json"
             profiles.write_text(
@@ -189,7 +190,7 @@ class AgentDefinitionStoreTests(unittest.TestCase):
                 {
                     "name": "reviewer",
                     "profile": "local",
-                    "skills": ["review.md"],
+                    "skills": ["review"],
                     "tools": ["read_file"],
                     "workspace": str(project),
                     "max_iterations": 3,
@@ -206,7 +207,7 @@ class AgentDefinitionStoreTests(unittest.TestCase):
 
             self.assertTrue(result.valid, result.errors)
             self.assertEqual(result.resolved["profile"]["model"], "test-model")
-            self.assertEqual(result.resolved["skills"], ["user:review.md"])
+            self.assertEqual(result.resolved["skills"], ["user:review"])
             self.assertEqual(result.resolved["tools"], ["read_file"])
             self.assertEqual(
                 result.resolved["workspace"], str(project.resolve()))
@@ -1081,15 +1082,16 @@ class ApiTests(unittest.TestCase):
 
             @staticmethod
             def read() -> bytes:
-                return b"# Review\nUse care."
+                return b"---\nname: review\ndescription: Review code.\n---\n\nUse care.\n"
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             user_dir = base / "user"
             project = base / "project"
-            (project / "skills").mkdir(parents=True)
-            (project / "skills" / "testing.md").write_text(
-                "# Testing\nPrefer unit tests.", encoding="utf-8"
+            (project / "skills" / "testing").mkdir(parents=True)
+            (project / "skills" / "testing" / "SKILL.md").write_text(
+                "---\nname: testing\ndescription: Testing guidance.\n---\n\nPrefer unit tests.\n",
+                encoding="utf-8"
             )
             with mock.patch.dict(os.environ, {"PYAGENT_USER_DIR": str(user_dir)}):
                 client = TestClient(create_app())
@@ -1099,17 +1101,17 @@ class ApiTests(unittest.TestCase):
                         json={"url": "https://example.test/review.md"},
                     )
                 self.assertEqual(installed.status_code, 200)
-                self.assertEqual(installed.json()["label"], "review.md")
+                self.assertEqual(installed.json()["label"], "review")
 
                 listed = client.get("/skills", params={"cwd": str(project)})
                 self.assertEqual(listed.status_code, 200)
                 skill_ids = {item["id"] for item in listed.json()["skills"]}
-                self.assertIn("user:review.md", skill_ids)
-                self.assertIn("project:skills/testing.md", skill_ids)
+                self.assertIn("user:review", skill_ids)
+                self.assertIn("project:testing", skill_ids)
 
-                removed = client.delete("/skills/review.md")
+                removed = client.delete("/skills/review")
                 self.assertEqual(removed.status_code, 200)
-                self.assertFalse((user_dir / "skills" / "review.md").exists())
+                self.assertFalse((user_dir / "skills" / "review").exists())
 
     def test_tool_api_lists_and_manages_tool_files(self) -> None:
         from pyagent.api import create_app
@@ -1697,7 +1699,7 @@ class MainCliTests(unittest.TestCase):
 
         self.assertEqual(cm.exception.code, 2)
         mock_stderr.write.assert_any_call(
-            "Unknown skill(s): missing.md\nSkills must be specified as scoped IDs (user:<path> or project:<path>) or as existing user-skill paths relative to ~/.pyagent/skills/.\n"
+            "Unknown skill(s): missing.md\nSkills must be specified as scoped IDs (user:<name> or project:<name>) or as bare skill names (project skills take precedence).\n"
         )
 
     def test_skills_flag_without_prompt_exits_with_error(self) -> None:
@@ -2768,9 +2770,11 @@ class UiCommandTests(unittest.TestCase):
 
     def test_skills_load_and_unload_resolve_nested_skill_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            skill_path = Path(temp_dir) / "skills" / "python" / "lint.md"
+            skill_path = Path(temp_dir) / "skills" / "lint" / "SKILL.md"
             skill_path.parent.mkdir(parents=True, exist_ok=True)
-            skill_path.write_text("# lint\n", encoding="utf-8")
+            skill_path.write_text(
+                "---\nname: lint\ndescription: Lint guidance.\n---\n\nlint rules\n",
+                encoding="utf-8")
 
             app = PyAgentApp()
             app.agent.config.user_dir = temp_dir
@@ -2780,23 +2784,24 @@ class UiCommandTests(unittest.TestCase):
             app._set_status = statuses.append
             app._reload_context_details = lambda: "Reloaded context."
 
-            self.assertIsNone(resolve_user_skill("python/lint", temp_dir))
-            self.assertEqual(resolve_user_skill(
-                "python/lint.md", temp_dir).label, "python/lint.md")
+            self.assertIsNone(resolve_available_skill(
+                "python/lint", temp_dir, user_dir=temp_dir))
+            self.assertEqual(resolve_available_skill(
+                "lint", temp_dir, user_dir=temp_dir).name, "lint")
 
-            handled = app._handle_slash_command("/skills load python/lint.md")
+            handled = app._handle_slash_command("/skills load lint")
 
             self.assertTrue(handled)
-            self.assertIn("user:python/lint.md", app.loaded_user_skills)
-            self.assertIn("Loaded skill `user:python/lint.md`", notes[-1])
+            self.assertIn("user:lint", app.loaded_user_skills)
+            self.assertIn("Loaded skill `user:lint`", notes[-1])
             self.assertTrue(statuses)
 
             handled = app._handle_slash_command(
-                "/skills unload python/lint.md")
+                "/skills unload lint")
 
             self.assertTrue(handled)
-            self.assertNotIn("user:python/lint.md", app.loaded_user_skills)
-            self.assertIn("Unloaded skill `user:python/lint.md`", notes[-1])
+            self.assertNotIn("user:lint", app.loaded_user_skills)
+            self.assertIn("Unloaded skill `user:lint`", notes[-1])
 
 
 class ConfigTests(unittest.TestCase):
@@ -3499,7 +3504,8 @@ class ToolTests(unittest.TestCase):
     def test_search_text_treats_query_literally_and_case_insensitively(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             with open(os.path.join(temp_dir, "sample.txt"), "w", encoding="utf-8") as file:
-                file.write("a.b literal\naxb not a literal match\nHELLO WORLD\n")
+                file.write(
+                    "a.b literal\naxb not a literal match\nHELLO WORLD\n")
 
             cases = [
                 ("a.b", ["a.b literal"], ["axb not a literal match"]),
@@ -3539,11 +3545,14 @@ class ToolTests(unittest.TestCase):
             for use_fallback in (False, True):
                 if use_fallback:
                     with mock.patch("pyagent.tools.shutil.which", return_value=None):
-                        result = search_text("matchme", path=temp_dir, max_results=7)
+                        result = search_text(
+                            "matchme", path=temp_dir, max_results=7)
                 else:
-                    result = search_text("matchme", path=temp_dir, max_results=7)
+                    result = search_text(
+                        "matchme", path=temp_dir, max_results=7)
                 lines = [line for line in result.splitlines() if line.strip()]
-                match_lines = [line for line in lines if not line.startswith("...")]
+                match_lines = [
+                    line for line in lines if not line.startswith("...")]
                 self.assertEqual(len(match_lines), 7)
                 self.assertTrue(
                     any(line.startswith("... [showing first 7 matches")
@@ -3596,7 +3605,8 @@ class ToolTests(unittest.TestCase):
         lines = [line for line in result.splitlines() if line.strip()]
         match_lines = [line for line in lines if not line.startswith("...")]
         self.assertEqual(len(match_lines), 3)
-        self.assertTrue(any(line.startswith("... [showing first 3 matches") for line in lines))
+        self.assertTrue(
+            any(line.startswith("... [showing first 3 matches") for line in lines))
 
     def test_list_files_skips_hidden_and_noise_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -3624,7 +3634,8 @@ class ToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             for index in range(400):
                 with open(
-                    os.path.join(temp_dir, f"file-{index:04d}-with-a-longish-name.txt"),
+                    os.path.join(
+                        temp_dir, f"file-{index:04d}-with-a-longish-name.txt"),
                     "w",
                     encoding="utf-8",
                 ) as file:
@@ -3640,7 +3651,8 @@ class ToolTests(unittest.TestCase):
             path = os.path.join(temp_dir, "out.txt")
             write_file(path, "hello")
             write_file(path, "world")
-            leftovers = [name for name in os.listdir(temp_dir) if name.startswith(".pyagent-")]
+            leftovers = [name for name in os.listdir(
+                temp_dir) if name.startswith(".pyagent-")]
             with open(path, "r", encoding="utf-8") as file:
                 content = file.read()
 
@@ -3653,7 +3665,8 @@ class ToolTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as file:
                 file.write("hello world\n")
             edit_file(path, old_text="world", new_text="there")
-            leftovers = [name for name in os.listdir(temp_dir) if name.startswith(".pyagent-")]
+            leftovers = [name for name in os.listdir(
+                temp_dir) if name.startswith(".pyagent-")]
 
         self.assertEqual(leftovers, [])
 
@@ -3755,7 +3768,8 @@ class ToolTests(unittest.TestCase):
         )
         registry = ToolRegistry(builtin_specs=[spec])
 
-        result = registry.execute("demo", {"required_arg": "x", "optional_arg": None})
+        result = registry.execute(
+            "demo", {"required_arg": "x", "optional_arg": None})
 
         self.assertEqual(result, "ok")
         self.assertEqual(captured["optional_arg"], "default")
@@ -3863,19 +3877,18 @@ class ProjectContextTests(unittest.TestCase):
                 base_path, "skills", "python"), exist_ok=True)
             with open(os.path.join(base_path, "AGENTS.md"), "w", encoding="utf-8") as file:
                 file.write("project rules")
-            with open(os.path.join(base_path, "skills", "python", "testing.md"), "w", encoding="utf-8") as file:
-                file.write("testing skill")
-            with open(os.path.join(base_path, "local.skill"), "w", encoding="utf-8") as file:
-                file.write("local skill")
+            with open(os.path.join(base_path, "skills", "python", "SKILL.md"), "w", encoding="utf-8") as file:
+                file.write(
+                    "---\nname: python\ndescription: Python guidance.\n---\n\npython skill")
 
             instruction_files = [path.relative_to(base_path).as_posix()
                                  for path in discover_project_instruction_files(base_path)]
             skill_files = [path.relative_to(base_path).as_posix()
-                           for path in discover_project_skill_files(base_path)]
+                           for path in (s.path for s in discover_skills(base_path).skills)]
 
         self.assertEqual(instruction_files, ["AGENTS.md"])
         self.assertEqual(
-            skill_files, ["local.skill", "skills/python/testing.md"])
+            skill_files, ["skills/python/SKILL.md"])
 
     def test_load_project_context_and_agent_reset_include_project_instructions(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -3899,15 +3912,15 @@ class ProjectContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_dir = Path(temp_dir)
             (project_dir / "AGENTS.md").write_text("project rules", encoding="utf-8")
-            (project_dir / "skills").mkdir()
-            (project_dir / "skills" / "review.md").write_text(
-                "# Review\nProject review checklist", encoding="utf-8"
+            (project_dir / "skills" / "review").mkdir(parents=True)
+            (project_dir / "skills" / "review" / "SKILL.md").write_text(
+                "---\nname: review\ndescription: Review checklist.\n---\n\nProject review checklist", encoding="utf-8"
             )
 
             default_context, default_sources = load_full_context(project_dir)
             explicit_context, explicit_sources = load_full_context(
                 project_dir,
-                loaded_user_skills=["project:skills/review.md"],
+                loaded_user_skills=["project:review"],
             )
 
         self.assertIn("project rules", default_context)
@@ -3917,7 +3930,7 @@ class ProjectContextTests(unittest.TestCase):
         self.assertIn("Project review checklist", explicit_context)
         self.assertEqual(
             [source.label for source in explicit_sources],
-            ["AGENTS.md", "skills/review.md"],
+            ["AGENTS.md", "skills/review/SKILL.md"],
         )
 
 

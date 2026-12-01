@@ -1,4 +1,7 @@
-# UI skill
+---
+name: ui
+description: Use when changing the Textual interface in pyagent/ui.py; covers keyboard workflow, transcript rendering, and Textual layout pitfalls.
+---
 
 Use this skill when changing the Textual interface in `pyagent/ui.py`.
 

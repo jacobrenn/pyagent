@@ -1410,6 +1410,8 @@ pre {
 .status-badge--disabled { background: #242a30; color: #87929b; }
 .status-badge--broken { background: #38251c; color: #e5ad71; }
 .status-badge--project { background: #1a2a3d; color: #8cafdc; }
+.status-badge--auto-trusted { background: #2a2317; color: #e2bd79; }
+.resource-diagnostic { margin: 2px 0 0; color: #e2bd79; font-size: 9px; }
 .row-actions { display: flex; gap: 6px; }
 .row-actions button,
 .inventory-filter button {

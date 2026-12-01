@@ -79,7 +79,7 @@ pyagent --prompt "Summarize this repository"
 - Loads **named model profiles** from JSON for easy switching between local and remote endpoints.
 - Stores **versioned agent definitions** that compose profiles, prompts, skills, tool allowlists, workspaces, and run limits.
 - Supports **Ollama** natively and **OpenAI-compatible** providers through the OpenAI Python SDK.
-- Loads layered always-on instructions from user-global and project-local `AGENTS.md` files, with `.md` / `.skill` skills available for explicit loading.
+- Loads layered always-on instructions from user-global and project-local `AGENTS.md` files, with [Agent Skills](https://agentskills.io) (`SKILL.md` directories) the model can activate on demand or you can load explicitly.
 - Supports persistent **custom tools and skills** under `~/.pyagent/`, safe from package upgrades.
 - Speaks the **Model Context Protocol (MCP)**: any MCP server (stdio or Streamable HTTP) you configure becomes a source of first-class, model-callable tools.
 - Includes optional **single-shot CLI**, **HTTP API**, **Python client**, and **browser-hosted TUI** modes.
@@ -424,7 +424,7 @@ pyagent agents create reviewer \
   --description "Reviews Python changes" \
   --profile openai-mini \
   --prompt-resource reviewer.md \
-  --skill code-review.md \
+  --skill code-review \
   --tool read_file \
   --tool find_files \
   --tool search_text \
@@ -554,11 +554,11 @@ pyagent --profile openai-gpt4 --model gpt-4.1-mini --prompt "Review the current 
 
 Single-shot mode loads layered instruction context just like the TUI.
 
-You can also load specific skills into the startup system prompt with `--skills`. Pass comma-separated scoped skill IDs (`user:<path>` or `project:<path>`). For backward compatibility, unscoped names resolve to user skills under `~/.pyagent/skills/` first:
+You can also eager-load specific skills into the startup system prompt with `--skills`. Pass comma-separated scoped skill IDs (`user:<name>` or `project:<name>`). Bare names are accepted and prefer project skills over user skills of the same name:
 
 ```bash
-pyagent --skills user:code-review.md,project:skills/testing.skill --prompt "Review this repository's testing strategy"
-pyagent --skills code-review.md --prompt "Use my user code-review skill"
+pyagent --skills user:code-review,project:testing --prompt "Review this repository's testing strategy"
+pyagent --skills code-review --prompt "Use my code-review skill"
 ```
 
 If any listed skill does not exist, PyAgent exits with an error. The `--skills` flag is currently supported only with `--prompt`.
@@ -653,7 +653,7 @@ Endpoints:
 - `POST /prompts/{name}/use` — copy an installed prompt to the active system prompt path
 - `DELETE /prompts/{name}` — remove an installed prompt
 - `GET /skills?cwd=/path/to/project` — list user and project skills discoverable from a cwd
-- `POST /skills/install` — install a user skill from a multipart file upload (`file`) or JSON HTTP(S) URL
+- `POST /skills/install` — install a user skill from a multipart file upload (`file`, a `SKILL.md`) or JSON HTTP(S) URL; the skill is installed as `~/.pyagent/skills/<name>/SKILL.md`
 - `DELETE /skills/{name}` — remove a user-managed skill
 - `GET /tools` — list tool configuration, built-ins, installed tool files, discovered external tools, broken tools, disabled tools, name collisions, and MCP tools (`mcp` key)
 - `POST /tools/install` — install a user tool from a multipart file upload (`file`) or JSON HTTP(S) URL
@@ -689,7 +689,7 @@ curl -X POST http://127.0.0.1:8000/run \
     "profile": "local-qwen",
     "model": "qwen2.5-coder:7b",
     "cwd": ".",
-    "skills": ["code-review.md"]
+    "skills": ["code-review"]
   }'
 ```
 
@@ -706,7 +706,7 @@ Example response:
 }
 ```
 
-The API uses the same profile selection, model override, context loading, and optional skill validation as single-shot CLI mode. Skills may be scoped IDs such as `user:code-review.md` or `project:skills/review.md`; unscoped names resolve to user skills first. You may pass prior conversation history in the optional `messages` field on `POST /run`; PyAgent preserves its own active system prompt and ignores incoming `system` messages so runtime instructions cannot be overridden by API callers.
+The API uses the same profile selection, model override, context loading, and optional skill validation as single-shot CLI mode. Skills may be scoped IDs such as `user:code-review` or `project:review`; unscoped names prefer project skills over user skills of the same name. The API also accepts eager-loading only — model-driven activation is the default when no skills are requested. You may pass prior conversation history in the optional `messages` field on `POST /run`; PyAgent preserves its own active system prompt and ignores incoming `system` messages so runtime instructions cannot be overridden by API callers.
 
 If FastAPI or Uvicorn are missing, `pyagent serve` exits with a clear error. If an agent turn yields an internal error event, `POST /run` returns an HTTP error instead of an empty successful response.
 
@@ -804,7 +804,7 @@ curl -X POST http://127.0.0.1:8000/agents \
     "profile": "hf-inference-providers",
     "model": null,
     "prompt": "reviewer.md",
-    "skills": ["user:code-review.md"],
+    "skills": ["user:code-review"],
     "tools": ["read_file", "find_files", "search_text"],
     "workspace": "/work/project-a",
     "max_iterations": 5,
@@ -887,7 +887,7 @@ curl -X POST http://127.0.0.1:8000/prompts/install \
 # Install a skill from a URL
 curl -X POST http://127.0.0.1:8000/skills/install \
   -H 'Content-Type: application/json' \
-  -d '{"url": "https://example.com/review.md"}'
+  -d '{"url": "https://example.com/skills/review/SKILL.md"}'
 
 # Scaffold a user tool
 curl -X POST http://127.0.0.1:8000/tools/new \
@@ -925,7 +925,7 @@ result = client.run(
     profile="local-qwen",
     model="qwen2.5-coder:7b",
     cwd=".",
-    skills=["code-review.md"],
+    skills=["code-review"],
 )
 
 print(result.response)
@@ -1057,7 +1057,7 @@ summary payload.
 
 ## Instructions, skills, and project context
 
-PyAgent layers always-on instruction files into the active system prompt and keeps skills discoverable for explicit loading or discovery by the agent.
+PyAgent layers always-on instruction files into the active system prompt and discovers [Agent Skills](https://agentskills.io) for on-demand use.
 
 Loaded first, as user-global context:
 
@@ -1067,17 +1067,32 @@ Loaded next, from the current project:
 
 - `AGENTS.md`
 
-Available as skills, but **not loaded into the system prompt by default**:
+### Agent Skills
 
-- `~/.pyagent/skills/**/*.md`
-- `~/.pyagent/skills/**/*.skill`
-- `*.skill`
-- `skills/**/*.md`
-- `skills/**/*.skill`
+Agent Skills are a lightweight open standard: a skill is a **directory** containing a `SKILL.md` file with YAML frontmatter (`name`, `description`; optionally `license`, `compatibility`, `metadata`, `allowed-tools`) followed by Markdown instructions, plus optional `scripts/`, `references/`, and `assets/` directories.
 
-Skills are plain text guidance files. Users can explicitly load skills into the system prompt with `/skills load <id-or-path>` in the TUI, `--skills` in single-shot CLI mode, or the API `skills` field.
+PyAgent discovers skills from these locations (earlier locations win within a scope):
 
-Use `/context` in the TUI to inspect loaded instruction sources and context size. Use `/skills list` to inspect available skills. Use `/reload_context` to rescan `AGENTS.md` files and any skills explicitly loaded into the system prompt.
+| Scope | Roots |
+| --- | --- |
+| User | `~/.pyagent/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md` |
+| Project | `<project>/.pyagent/skills/<name>/SKILL.md`, `<project>/.agents/skills/<name>/SKILL.md`, `<project>/skills/<name>/SKILL.md` |
+
+Project skills take precedence over user skills of the same name for unqualified references; scoped IDs (`user:<name>`, `project:<name>`) always address a specific skill. The legacy flat `*.md` / `*.skill` files are no longer discovered — migrate them into `<name>/SKILL.md` directories with frontmatter.
+
+Skills load in three tiers:
+
+1. **Catalog** — the system prompt carries an `<available_skills>` block with each skill's `name`, `description`, and `location` (~50–100 tokens per skill). Nothing else is loaded. The catalog is omitted entirely when no skills are available.
+2. **Activation** — when a task matches a skill's description, the model calls the built-in `activate_skill` tool with the skill's name. The full `SKILL.md` body is injected wrapped in `<skill_content>` tags, along with the skill directory path and a listing of bundled files (listed, never pre-read). Re-activating the same skill in a session returns a short reminder instead of duplicating the instructions.
+3. **Resources** — the model reads scripts/references/assets with its file tools only when the skill's instructions call for them. Relative paths inside a skill resolve against the skill directory.
+
+Skill contents injected via `activate_skill` are exempt from context compaction (pruning and summarization), so skill instructions survive long sessions. Activations are recorded in run metadata (`skills_activated`).
+
+**Project skills are auto-trusted** for the current workspace: no confirmation is asked before they go in the catalog or get activated, so review skills from untrusted repositories before working in them. `/skills list` flags project skills accordingly.
+
+You can also eager-load a skill into the system prompt for the whole session: `/skills load <id>` in the TUI, `--skills` in single-shot CLI mode, the `skills` field in API requests, or `skills` in agent definitions. Eager loading is best for skills every session needs; model activation is the default for everything else.
+
+Use `/context` in the TUI to inspect loaded instruction sources and context size. Use `/skills list` to inspect available skills (including project auto-trust flags and parse diagnostics). Use `/reload_context` to rescan `AGENTS.md` files and eagerly loaded skills.
 
 ## Custom system prompt
 
@@ -1380,9 +1395,9 @@ pyagent prompts use coder.md
 pyagent prompts remove coder.md
 
 pyagent skills list
-pyagent skills install ./review.md
-pyagent skills install https://example.com/review.md --name review.md
-pyagent skills remove review.md
+pyagent skills install ./review                      # a directory containing SKILL.md
+pyagent skills install https://example.com/SKILL.md  # a bare SKILL.md document
+pyagent skills remove review
 
 pyagent tools list
 pyagent tools install ./my_tool.py
@@ -1402,7 +1417,7 @@ Notes:
 
 - Prompts are installed under `~/.pyagent/system_prompts/` and must use `.txt` or `.md`.
 - `pyagent prompts use <name>` copies the installed prompt to the active system prompt path; it does not remove the installed copy.
-- Skills are installed under `~/.pyagent/skills/` and must use `.md` or `.skill`.
+- Skills are [Agent Skills](https://agentskills.io) directories (`SKILL.md` plus optional `scripts/`/`references/`/`assets/`) installed under `~/.pyagent/skills/<name>/`. Install from a local directory, a `SKILL.md` file, or a URL to one; the install directory is named after the skill's frontmatter `name`. Flat single-file `.md` skills are no longer supported — migrate them with `mkdir -p ~/.pyagent/skills/<name> && mv ~/.pyagent/skills/<name>.md ~/.pyagent/skills/<name>/SKILL.md` plus frontmatter (`name`, `description`).
 - Tools are installed under `~/.pyagent/tools/` and must use `.py`.
 - `pyagent tools disable <tool_file>` moves a tool into `~/.pyagent/tools/disabled/`; `pyagent tools enable <tool_file>` moves it back. Use filenames or paths, with or without `.py`.
 - CLI tool enable/disable changes disk state only; restart PyAgent or run `/tools reload` in an active TUI to apply it there.
@@ -1439,7 +1454,7 @@ Recommended user directory layout:
 ├── AGENTS.md                        # optional user-global agent instructions
 ├── agents/                          # versioned reusable agent definitions
 │   └── .revisions/                  # immutable historical definition revisions
-├── skills/                          # user-global skills (*.md, *.skill)
+├── skills/                          # user-global skills (<name>/SKILL.md directories)
 └── tools/                           # user tools, one UV script per tool
     ├── <my_tool>.py
     ├── disabled/                    # listed in /tools but not registered
@@ -1486,9 +1501,9 @@ Recommended user directory layout:
 - `/history search <text>` — search saved prompt history for matching prompts
 - `/context` — show loaded instruction sources, context-window usage, and compaction status
 - `/compact` — compact older conversation history now (prune old tool outputs, then summarize the older middle; works even when `PYAGENT_COMPACTION` is off)
-- `/skills list` — show available user and project skills plus session load state
-- `/skills load <id-or-path>` — load a user or project skill into the system prompt for this session
-- `/skills unload <id-or-path>` — unload a previously loaded skill from the system prompt
+- `/skills list` — show available user and project skills (with project auto-trust flag), load state, and diagnostics
+- `/skills load <id>` — eagerly load a user or project skill into the system prompt for this session (the model can also activate skills on demand via the `activate_skill` tool)
+- `/skills unload <id>` — unload a previously loaded skill from the system prompt
 - `/prompt` — show the active system prompt
 - `/reload_context` — reload user-global/project `AGENTS.md` files and explicitly loaded skills, reporting added/removed files
 - `/extension list` (or `/extensions list`) — show extensions in `~/.pyagent/extensions/`, including disabled ones
@@ -1567,7 +1582,7 @@ The log format has its own `schema_version` (currently `1`). Each line includes 
 
 Principal record types:
 
-- `run_start`: original prompt, initial history, optional `parent_run_id`, and allowlisted runtime metadata (source, profile/provider/model/API mode, sanitized endpoint, workspace, context files, skills, extensions, tools, limits, and named-agent revision when applicable).
+- `run_start`: original prompt, initial history, optional `parent_run_id`, and allowlisted runtime metadata (source, profile/provider/model/API mode, sanitized endpoint, workspace, context files, skills, skills_activated, extensions, tools, limits, and named-agent revision when applicable).
 - `message`: canonical user/assistant/tool messages captured as they are produced, independently of later context compaction. Tool-call IDs and full tool outputs are retained.
 - `model_request`: actual message input after context hooks and compaction, including the effective system prompt.
 - `compaction`: a context-compaction pass — tool outputs pruned (count/bytes), estimated tokens before/after, whether a summary was produced and how many messages it replaced, any backstop drops, or a summarizer failure.
@@ -1733,6 +1748,7 @@ Compaction is lossy by design. If you log your runs, pre-compaction detail remai
 - `PYAGENT_COMPACTION_MODEL` — model to use for compaction summaries; default is the active profile's model
 - `PYAGENT_STREAM_BATCH_INTERVAL` — UI flush interval in seconds
 - `PYAGENT_USER_DIR` — root for reusable prompts, versioned agent definitions and revision history, tools, skills, extensions, logs, and user-global `AGENTS.md`; default `~/.pyagent`. It does not relocate model profiles or the active system prompt: use `PYAGENT_MODEL_PROFILES_PATH` and `PYAGENT_SYSTEM_PROMPT_PATH` for those files.
+- `PYAGENT_AGENTS_DIR` — cross-client Agent Skills directory; default `~/.agents/skills`. Skills found there are discovered alongside `~/.pyagent/skills`.
 
 ### Tool environment variables
 

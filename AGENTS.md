@@ -40,7 +40,8 @@ Core files:
 - `web/` + `pyagent/webui/` — Preact/Vite browser UI source and packaged static build served under `/ui/`
 - `pyagent/agent_definitions.py` — versioned reusable agent definitions, resource validation, and workspace-bound agent construction
 - `pyagent/llm_client.py` — provider/API-mode-specific clients, request adapters, and streaming normalization
-- `pyagent/project_context.py` — loads always-on `AGENTS.md` instructions into the system prompt and catalogs user/project skills for explicit or tool-driven loading
+- `pyagent/project_context.py` — loads always-on `AGENTS.md` instructions into the system prompt and wires the available-skills catalog
+- `pyagent/skills.py` — Agent Skills (https://agentskills.io) support: `SKILL.md` discovery, lenient frontmatter parsing, `<available_skills>` catalog rendering, and `SkillSession` backing the built-in `activate_skill` tool (activation state, dedup, resource listing)
 - `examples/tools/search_hf_datasets.py` — reference UV-script tool users can copy into `~/.pyagent/tools/`
 - `test_agent.py` + `test_run_logging.py` + `test_sessions.py` + `test_session_api.py` + `test_mcp.py` + `test_cli.py` + `test_generation.py` — unit and integration tests
 
@@ -80,7 +81,7 @@ If implementing agent-facing capabilities, prefer:
 
 Built-in tools live in `pyagent/tools.py`. They are stable, in-process, and ship with the core install.
 
-User-supplied tools belong under `~/.pyagent/tools/` as standalone UV scripts (PEP 723 + click) and should **not** be added to `pyagent/tools.py`. Discovery and execution live in `pyagent/external_tools.py`. The contract is `uv run <script> describe` and `uv run <script> invoke --args <json>`. See `README.md` ("Custom tools and skills") and `skills/tools.md` for the full layout and contract. Built-ins always win on name collisions; `/tools` reports the conflict.
+User-supplied tools belong under `~/.pyagent/tools/` as standalone UV scripts (PEP 723 + click) and should **not** be added to `pyagent/tools.py`. Discovery and execution live in `pyagent/external_tools.py`. The contract is `uv run <script> describe` and `uv run <script> invoke --args <json>`. See `README.md` ("Custom tools and skills") and `skills/tools/SKILL.md` for the full layout and contract. Built-ins always win on name collisions; `/tools` reports the conflict.
 
 ### Shell safety
 
@@ -155,22 +156,31 @@ This repo auto-loads always-on instructions from two layered sources:
 - **Project-local** (loaded next, layered on top):
   - `AGENTS.md`
 
-Skills are plain-text guidance files and are **not** loaded into the system prompt by default:
+Skills follow the [Agent Skills](https://agentskills.io) open standard: a skill is a directory containing a `SKILL.md` with YAML frontmatter (`name`, `description`; optional `license`, `compatibility`, `metadata`, `allowed-tools`) plus optional `scripts/`/`references/`/`assets/` directories. Skills are **not** loaded into the system prompt by default; the model activates them on demand via the built-in `activate_skill` tool.
 
 - **User skills**:
-  - `~/.pyagent/skills/**/*.md`
-  - `~/.pyagent/skills/**/*.skill`
+  - `~/.pyagent/skills/<name>/SKILL.md` (PyAgent)
+  - `~/.agents/skills/<name>/SKILL.md` (cross-client)
 - **Project skills**:
-  - `*.skill`
-  - `skills/**/*.md`
-  - `skills/**/*.skill`
+  - `<project>/.pyagent/skills/<name>/SKILL.md` (PyAgent)
+  - `<project>/.agents/skills/<name>/SKILL.md` (cross-client)
+  - `<project>/skills/<name>/SKILL.md` (plain layout)
 
-Users may explicitly load skills into the prompt with `/skills load`, CLI `--skills`, or the API `skills` field.
+Catalog and activation behavior:
 
-If you change that behavior:
+- The system prompt carries an `<available_skills>` catalog (name + description) only when at least one valid skill exists. Activated skills are marked in `run_metadata["skills_activated"]` and are exempt from compaction pruning/summarization.
+- Project skills are **auto-trusted** for the current workspace (no confirmation); `/skills list` flags them. They still require activation before their content reaches the model.
+- Scoped IDs are `user:<name>` / `project:<name>`; bare names resolve project-first. Scoped IDs remain stable for agent definitions and resume.
+- Eager loading (system prompt, up front) remains available via `/skills load <id>`, CLI `--skills`, agent-definition `skills`, and the API `skills` field; it is the right choice when a skill is definitely needed. Activated, not eager, is the default path.
+- Flat `.md`/`.skill` skill files are no longer discovered; migrate by moving each into `<name>/SKILL.md` with frontmatter.
+- Precedence within a scope: PyAgent-native root, then `.agents`, then plain `skills/`; first match wins with a diagnostic. Project skills shadow same-named user skills everywhere except explicit `user:` scoping.
+- Extensions may still inject `~/.pyagent/extensions/<ext>/skills/<key>.md` per turn via `ctx.add_skill` — that is a separate, extension-scoped mechanism, not user/project skills.
+
+If you change this behavior:
 
 - keep limits on prompt/context size (per-section budgets must stay)
 - keep startup loading transparent in the UI
+- keep skill activation deduped per session and exempt from compaction
 - preserve `/reload_context` and `/context`, including the global-vs-project labelling
 - update tests and docs
 
@@ -179,7 +189,7 @@ If you change that behavior:
 For any non-trivial change, run:
 
 ```bash
-python -m py_compile pyagent/*.py test_agent.py test_run_logging.py test_sessions.py test_session_api.py test_mcp.py test_cli.py test_generation.py
+python -m py_compile pyagent/*.py test_agent.py test_run_logging.py test_sessions.py test_session_api.py test_mcp.py test_cli.py test_generation.py test_skills.py
 python -m unittest -v
 ```
 

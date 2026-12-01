@@ -7,18 +7,24 @@ from typing import Iterable
 from .user_runtime import (
     resolve_user_dir,
     user_agents_file,
-    user_skills_dir,
+)
+from .skills import (  # noqa: F401  (re-exported for backwards compatibility)
+    PROJECT_SCOPE as PROJECT_SKILL_SCOPE,
+    USER_SCOPE as USER_SKILL_SCOPE,
+    AvailableSkill,
+    SkillDiscovery,
+    build_skill_catalog,
+    discover_skills,
+    list_available_skills,
+    resolve_available_skill,
 )
 
 MAX_PROJECT_CONTEXT_FILE_CHARS = 12_000
 MAX_PROJECT_CONTEXT_TOTAL_CHARS = 30_000
 MAX_USER_GLOBAL_CONTEXT_TOTAL_CHARS = 15_000
-MAX_SKILL_PREVIEW_CHARS = 180
 
 GLOBAL_SCOPE = "global"
 PROJECT_SCOPE = "project"
-USER_SKILL_SCOPE = "user"
-PROJECT_SKILL_SCOPE = "project"
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,34 +37,6 @@ class ContextSource:
 
     def display_path(self) -> str:
         return self.label
-
-
-@dataclass(frozen=True, slots=True)
-class LoadedSkill:
-    path: Path
-    label: str
-
-    def __str__(self):
-        return self.label
-
-
-@dataclass(frozen=True, slots=True)
-class AvailableSkill:
-    """A skill file available for explicit or tool-driven loading."""
-
-    scope: str
-    path: Path
-    label: str
-    title: str
-    preview: str
-    error: str | None = None
-
-    @property
-    def id(self) -> str:
-        return f"{self.scope}:{self.label}"
-
-    def __str__(self) -> str:
-        return self.id
 
 
 def _unique_paths(paths: Iterable[Path]) -> list[Path]:
@@ -76,24 +54,12 @@ def _unique_paths(paths: Iterable[Path]) -> list[Path]:
 def discover_project_instruction_files(cwd: str | Path) -> list[Path]:
     """Return project files that load into the system prompt by default.
 
-    Project-local skills are intentionally excluded. They are available through
-    the skill catalog and can be loaded explicitly by the user or by the model's
-    skill tools.
+    Project-local skills are intentionally excluded. They are announced in
+    the skill catalog and loaded on demand via the ``activate_skill`` tool.
     """
     base = Path(cwd).resolve()
     agents_file = base / "AGENTS.md"
     return [agents_file.resolve()] if agents_file.is_file() else []
-
-
-def discover_project_skill_files(cwd: str | Path) -> list[Path]:
-    """Return project-local skill files available for explicit loading."""
-    base = Path(cwd).resolve()
-    candidates: list[Path] = []
-    for pattern in ("*.skill", "skills/**/*.md", "skills/**/*.skill"):
-        for path in sorted(base.glob(pattern)):
-            if path.is_file():
-                candidates.append(path)
-    return _unique_paths(candidates)
 
 
 def discover_user_global_instruction_files(user_dir: str | Path | None = None) -> list[Path]:
@@ -104,204 +70,6 @@ def discover_user_global_instruction_files(user_dir: str | Path | None = None) -
     )
     agents_file = user_agents_file(base)
     return [agents_file.resolve()] if agents_file.is_file() else []
-
-
-def discover_user_skill_files(user_dir: str | Path | None = None) -> list[Path]:
-    base = (
-        Path(user_dir).expanduser().resolve()
-        if user_dir is not None
-        else resolve_user_dir()
-    )
-    skills_root = user_skills_dir(base)
-    if not skills_root.is_dir():
-        return []
-
-    candidates: list[Path] = []
-    for pattern in ("*.md", "*.skill", "**/*.md", "**/*.skill"):
-        for path in sorted(skills_root.glob(pattern)):
-            if not path.is_file():
-                continue
-            try:
-                rel_parts = path.relative_to(skills_root).parts
-            except ValueError:
-                rel_parts = ()
-            if rel_parts[:1] == ("extensions",):
-                continue
-            candidates.append(path)
-
-    return _unique_paths(candidates)
-
-
-def list_user_skills(user_dir: str | Path | None = None) -> list[LoadedSkill]:
-    base = (
-        Path(user_dir).expanduser().resolve()
-        if user_dir is not None
-        else resolve_user_dir()
-    )
-    skills_root = user_skills_dir(base)
-    skills: list[LoadedSkill] = []
-    for path in discover_user_skill_files(base):
-        try:
-            relative = path.relative_to(skills_root).as_posix()
-        except ValueError:
-            relative = path.name
-        skills.append(LoadedSkill(path=path, label=relative))
-    return skills
-
-
-def resolve_user_skill(skill_name: str, user_dir: str | Path | None = None) -> LoadedSkill | None:
-    wanted = skill_name.strip().strip("/")
-    if wanted.startswith(f"{USER_SKILL_SCOPE}:"):
-        wanted = wanted.split(":", 1)[1]
-    if not wanted or Path(wanted).is_absolute():
-        return None
-    normalized = Path(wanted).as_posix()
-    for skill in list_user_skills(user_dir):
-        if skill.label == normalized:
-            return skill
-    return None
-
-
-def _relative_label(path: Path, base: Path) -> str:
-    try:
-        return path.relative_to(base).as_posix()
-    except ValueError:
-        return path.name
-
-
-def _skill_title_and_preview(path: Path) -> tuple[str, str, str | None]:
-    title = path.name
-    preview = ""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        return title, preview, str(exc)
-    except UnicodeDecodeError as exc:
-        return title, preview, str(exc)
-
-    first_body_line = ""
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("#"):
-            heading = line.lstrip("#").strip()
-            if heading and title == path.name:
-                title = heading
-            continue
-        if not first_body_line:
-            first_body_line = line
-            break
-
-    if first_body_line:
-        preview = first_body_line
-    else:
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if line and not line.startswith("#"):
-                preview = line
-                break
-
-    if len(preview) > MAX_SKILL_PREVIEW_CHARS:
-        preview = f"{preview[:MAX_SKILL_PREVIEW_CHARS]}..."
-    return title, preview, None
-
-
-def list_project_skills(cwd: str | Path) -> list[AvailableSkill]:
-    base = Path(cwd).resolve()
-    skills: list[AvailableSkill] = []
-    for path in discover_project_skill_files(base):
-        label = _relative_label(path, base)
-        title, preview, error = _skill_title_and_preview(path)
-        skills.append(
-            AvailableSkill(
-                scope=PROJECT_SKILL_SCOPE,
-                path=path,
-                label=label,
-                title=title,
-                preview=preview,
-                error=error,
-            )
-        )
-    return skills
-
-
-def list_available_skills(
-    cwd: str | Path,
-    *,
-    user_dir: str | Path | None = None,
-) -> list[AvailableSkill]:
-    """List user and project skills available for explicit/tool loading."""
-    resolved_user_dir = (
-        Path(user_dir).expanduser().resolve()
-        if user_dir is not None
-        else resolve_user_dir()
-    )
-    skills_root = user_skills_dir(resolved_user_dir)
-    available: list[AvailableSkill] = []
-
-    for loaded in list_user_skills(resolved_user_dir):
-        title, preview, error = _skill_title_and_preview(loaded.path)
-        available.append(
-            AvailableSkill(
-                scope=USER_SKILL_SCOPE,
-                path=loaded.path,
-                label=loaded.label,
-                title=title,
-                preview=preview,
-                error=error,
-            )
-        )
-
-    available.extend(list_project_skills(cwd))
-    available.sort(key=lambda skill: (skill.scope, skill.label))
-    return available
-
-
-def resolve_available_skill(
-    skill_name: str,
-    cwd: str | Path,
-    *,
-    user_dir: str | Path | None = None,
-) -> AvailableSkill | None:
-    """Resolve a scoped or backward-compatible unscoped skill reference."""
-    wanted = skill_name.strip().strip("/")
-    if not wanted:
-        return None
-
-    scoped_scope: str | None = None
-    scoped_label = wanted
-    if ":" in wanted:
-        prefix, rest = wanted.split(":", 1)
-        if prefix in {USER_SKILL_SCOPE, PROJECT_SKILL_SCOPE}:
-            scoped_scope = prefix
-            scoped_label = rest.strip().strip("/")
-
-    if not scoped_label or Path(scoped_label).is_absolute():
-        return None
-    normalized = Path(scoped_label).as_posix()
-
-    available = list_available_skills(cwd, user_dir=user_dir)
-    if scoped_scope is not None:
-        for skill in available:
-            if skill.scope == scoped_scope and skill.label == normalized:
-                return skill
-        return None
-
-    # Backward compatibility: unscoped names resolve to user skills first, then
-    # to a unique project skill label.
-    for skill in available:
-        if skill.scope == USER_SKILL_SCOPE and skill.label == normalized:
-            return skill
-
-    project_matches = [
-        skill
-        for skill in available
-        if skill.scope == PROJECT_SKILL_SCOPE and skill.label == normalized
-    ]
-    if len(project_matches) == 1:
-        return project_matches[0]
-    return None
 
 
 def _truncate_content(text: str, max_chars: int) -> tuple[str, bool]:
@@ -416,12 +184,14 @@ def load_full_context(
     user_dir: str | Path | None = None,
     loaded_user_skills: Iterable[str | Path] | None = None,
 ) -> tuple[str, list[ContextSource]]:
-    """Load always-on instructions plus explicitly selected skills.
+    """Load always-on instructions plus the available-skills catalog.
 
     Startup context includes ``~/.pyagent/AGENTS.md`` and project ``AGENTS.md``
-    by default. User and project skills are available through the skill catalog,
-    but load into the system prompt only when explicitly listed in
-    ``loaded_user_skills`` (kept as the parameter name for compatibility).
+    by default. Skills are *not* inlined here: instead, an ``<available_skills>``
+    catalog is appended so the model can activate a skill on demand via the
+    ``activate_skill`` tool. Skills listed in ``loaded_user_skills`` (kept as
+    the parameter name for compatibility) are eagerly inlined into the system
+    prompt and excluded from the catalog.
     """
     project_base = Path(cwd).resolve()
     resolved_user_dir = (
@@ -450,10 +220,9 @@ def load_full_context(
         section_intro=(
             "User-global instructions live under `~/.pyagent/` and apply to "
             "PyAgent sessions for this user. `~/.pyagent/AGENTS.md` loads by "
-            "default; user skills under `~/.pyagent/skills/` load into the "
-            "system prompt only when explicitly enabled. Project-specific "
-            "instructions, when present, layer on top and may override these "
-            "defaults."
+            "default; user skills load into the system prompt only when "
+            "explicitly loaded. Project-specific instructions, when present, "
+            "layer on top and may override these defaults."
         ),
     )
     if global_text:
@@ -478,6 +247,14 @@ def load_full_context(
     if project_text:
         sections.append(project_text)
         sources.extend(project_sources)
+
+    available = list_available_skills(project_base, user_dir=resolved_user_dir)
+    catalog = build_skill_catalog(
+        available,
+        exclude_paths={*loaded_user_skill_paths, *loaded_project_skill_paths},
+    )
+    if catalog:
+        sections.append(catalog)
 
     if not sections:
         return "", []
