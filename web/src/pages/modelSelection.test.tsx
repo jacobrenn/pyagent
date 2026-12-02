@@ -74,7 +74,7 @@ beforeEach(() => {
     user_dir: "/user",
     runner: { name: "uv", available: true, message: null },
     builtin: [], external: [], files: [], broken: [], disabled: [], collisions: [],
-    discovery_error: null,
+    discovery_error: null, mcp: [], mcp_error: null,
   });
   vi.mocked(api.listPrompts).mockResolvedValue({ kind: "prompts", root: "/prompts", items: [] });
   vi.mocked(api.listAgentRevisions).mockResolvedValue({ name: agent.name, revisions: [agent] });

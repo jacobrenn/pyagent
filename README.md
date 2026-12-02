@@ -489,7 +489,7 @@ pyagent agents chat reviewer --revision 1 --cwd /work
 
 The definition is resolved once when the TUI starts, so the displayed revision remains pinned for the session. The TUI keeps conversation history in the same local `Agent` instance and uses the definition's resolved workspace for tools, context discovery, and status output. Definition-controlled profile, model, prompt, skills, tool mode, workspace, and iteration limit cannot be overridden with slash commands; update the definition and start a new session to change them. Read-only inspection commands and `/reload_context` remain available, and globally enabled extensions retain their normal lifecycle.
 
-The `pyagent serve` browser UI also has an **Agents** page for creating, editing, validating, deleting, and inspecting revisions. Choose **Run in chat** to open a browser-local conversation pinned to the selected revision, or select any current agent definition from the chat runtime menu.
+The `pyagent serve` browser UI also has an **Agents** page for creating, editing, validating, deleting, and inspecting revisions. Choose **Run in chat** to open a browser-local conversation pinned to the selected revision, or select any current agent definition from the chat runtime menu. The Tools editor groups MCP tools by server: check **All tools from <server>** to store a server-wide `mcp__<server>__*` allowlist entry, or expand the server and select individual tools for fine-grained access.
 
 Definition fields:
 
@@ -1706,7 +1706,7 @@ answer = client.run("Continue", resume_from_run_id=checkpoint["run_id"])
 
 #### Browser workflow
 
-On **Chat**, choose **Saved checkpoints**, inspect a completed entry, then **Import as new conversation**. Importing creates a new browser-local conversation without replacing an existing one, calling the model, or replaying tools. Canonical history is rendered locally, with saved system messages excluded from the active browser history. IndexedDB and its existing fallback remain the conversation store.
+On **Chat**, choose **Saved checkpoints**, then select a completed entry to expand its details inline, then **Import as new conversation**. The selected entry stays highlighted and its resume action opens next to it, so inspecting a checkpoint does not require scrolling past the list. Importing creates a new browser-local conversation without replacing an existing one, calling the model, or replaying tools. Canonical history is rendered locally, with saved system messages excluded from the active browser history. IndexedDB and its existing fallback remain the conversation store.
 
 Imported conversations use **saved-checkpoint mode**: runtime controls are pinned, and each submitted prompt sends only its checkpoint reference and the new prompt over the existing POST-fetch SSE path. The saved named-agent revision and resolved workspace remain authoritative. On successful completion, `log_saved=true` allows the browser to use the new run ID for the next continuation; source logs remain immutable and branches stay independent.
 

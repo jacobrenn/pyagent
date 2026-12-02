@@ -82,6 +82,8 @@ export interface ToolsResponse {
   disabled: { script_path: string }[];
   collisions: { name: string; external_path: string | null }[];
   discovery_error: string | null;
+  mcp: ToolInfo[];
+  mcp_error: string | null;
 }
 
 export interface ExtensionItem {

@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api/client";
 import { ModelPicker } from "../components/ModelPicker";
+import {
+  groupMcpTools,
+  isToolAllowed,
+  setMcpServerAllowed,
+  setToolAllowed,
+  type McpServerToolGroup,
+} from "./agentTools";
 import type {
   AgentDefinition,
   AgentsResponse,
@@ -119,6 +126,8 @@ export function AgentsPage({
   const [draft, setDraft] = useState<AgentDraft>(blankDraft());
   const [availableSkills, setAvailableSkills] = useState<Skill[]>([]);
   const [availableTools, setAvailableTools] = useState<ToolInfo[]>([]);
+  const [mcpTools, setMcpTools] = useState<ToolInfo[]>([]);
+  const [mcpError, setMcpError] = useState<string | null>(null);
   const [prompts, setPrompts] = useState<ResourceItem[]>([]);
   const [validation, setValidation] = useState<AgentValidation | null>(null);
   const [revisions, setRevisions] = useState<AgentDefinition[]>([]);
@@ -143,6 +152,8 @@ export function AgentsPage({
       ]);
       setAvailableSkills(skillsResponse.skills);
       setAvailableTools([...toolsResponse.builtin, ...toolsResponse.external]);
+      setMcpTools(toolsResponse.mcp ?? []);
+      setMcpError(toolsResponse.mcp_error ?? null);
       setPrompts(promptsResponse.items);
       setError("");
     } catch (caught) {
@@ -207,6 +218,26 @@ export function AgentsPage({
       checked
         ? [...new Set([...draft.tools, name])]
         : draft.tools.filter((item) => item !== name),
+    );
+  };
+
+  const knownToolNames = useMemo(
+    () => [...availableTools, ...mcpTools].map((tool) => tool.name),
+    [availableTools, mcpTools],
+  );
+  const mcpGroups = useMemo(() => groupMcpTools(mcpTools), [mcpTools]);
+
+  const toggleMcpTool = (name: string, checked: boolean) => {
+    updateDraft(
+      "tools",
+      setToolAllowed(draft.tools, name, checked, knownToolNames),
+    );
+  };
+
+  const toggleMcpServer = (group: McpServerToolGroup, checked: boolean) => {
+    updateDraft(
+      "tools",
+      setMcpServerAllowed(draft.tools, group, checked, knownToolNames),
     );
   };
 
@@ -472,21 +503,77 @@ export function AgentsPage({
                   </label>
                 </header>
                 {!draft.allTools && (
-                  availableTools.length ? (
-                    <div class="selection-grid selection-grid--tools">
-                      {availableTools.map((tool) => (
-                        <label key={`${tool.origin}:${tool.name}`} title={tool.description ?? ""}>
-                          <input
-                            type="checkbox"
-                            checked={draft.tools.includes(tool.name)}
-                            onChange={(event) => toggleTool(tool.name, event.currentTarget.checked)}
-                          />
-                          <span><code>{tool.name}</code></span>
-                          <small>{tool.origin}</small>
-                        </label>
-                      ))}
-                    </div>
-                  ) : <EmptySelection text="No enabled tools are currently available." />
+                  <>
+                    {availableTools.length > 0 && (
+                      <div class="tool-selection-section">
+                        <h4>Built-in and user tools</h4>
+                        <div class="selection-grid selection-grid--tools">
+                          {availableTools.map((tool) => (
+                            <label key={`${tool.origin}:${tool.name}`} title={tool.description ?? ""}>
+                              <input
+                                type="checkbox"
+                                checked={draft.tools.includes(tool.name)}
+                                onChange={(event) => toggleTool(tool.name, event.currentTarget.checked)}
+                              />
+                              <span><code>{tool.name}</code></span>
+                              <small>{tool.origin}</small>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {(mcpGroups.length > 0 || mcpError) && (
+                      <div class="tool-selection-section">
+                        <h4>MCP servers</h4>
+                        {mcpError && <p class="inventory-warning">{mcpError}</p>}
+                        {mcpGroups.map((group) => {
+                          const allowedCount = group.tools.filter((tool) =>
+                            isToolAllowed(tool.name, draft.tools),
+                          ).length;
+                          const allChecked = group.tools.length > 0 && allowedCount === group.tools.length;
+                          const someChecked = allowedCount > 0 && !allChecked;
+                          return (
+                            <details class="mcp-tool-group" key={group.server} open>
+                              <summary>
+                                <span>{group.server}</span>
+                                <small>{allowedCount}/{group.tools.length} selected</small>
+                              </summary>
+                              <label class="mcp-tool-group__all">
+                                <input
+                                  type="checkbox"
+                                  checked={allChecked}
+                                  ref={(input) => {
+                                    if (input) input.indeterminate = someChecked;
+                                  }}
+                                  onChange={(event) => toggleMcpServer(group, event.currentTarget.checked)}
+                                />
+                                <span>All tools from <code>{group.server}</code></span>
+                                <small>{group.pattern}</small>
+                              </label>
+                              <div class="selection-grid selection-grid--tools">
+                                {group.tools.map((tool) => (
+                                  <label key={tool.name} title={tool.description ?? ""}>
+                                    <input
+                                      type="checkbox"
+                                      checked={isToolAllowed(tool.name, draft.tools)}
+                                      onChange={(event) => toggleMcpTool(tool.name, event.currentTarget.checked)}
+                                    />
+                                    <span><code>{tool.name}</code></span>
+                                    <small>mcp</small>
+                                  </label>
+                                ))}
+                              </div>
+                            </details>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {!availableTools.length && !mcpGroups.length && !mcpError && (
+                      <EmptySelection text="No enabled tools are currently available." />
+                    )}
+                  </>
                 )}
                 {!draft.allTools && draft.tools.length === 0 && (
                   <p class="no-tools-note">This agent will run in text-only mode with no tools.</p>
