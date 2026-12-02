@@ -109,6 +109,23 @@ async function submit() {
   });
 }
 
+async function setInput(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function toggleCheckbox(index: number) {
+  const checkbox = container.querySelectorAll<HTMLInputElement>(
+    '.advanced-fields input[type="checkbox"]',
+  )[index];
+  await act(async () => {
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 async function mountAgents() {
   await act(async () => render(
     <AgentsPage
@@ -139,6 +156,50 @@ describe("model selection in editors", () => {
     expect(payload).not.toHaveProperty("headers");
     expect(payload).not.toHaveProperty("httpx_kwargs");
     expect(onRefresh).toHaveBeenCalled();
+  });
+
+  it("edits headers, transport options, and generation as key/value rows", async () => {
+    const advanced: Profile = {
+      ...local,
+      headers: { "X-Project": "PyAgent" },
+      httpx_kwargs: { verify: false },
+      generation: { temperature: 0.2 },
+    };
+    await act(async () => render(
+      <ProfilesPage
+        profiles={{ ...profiles, profiles: [advanced] }}
+        loading={false}
+        onRefresh={onRefresh}
+      />,
+      container,
+    ));
+
+    await toggleCheckbox(0);
+    await toggleCheckbox(1);
+    await toggleCheckbox(2);
+    await setInput(
+      container.querySelector<HTMLInputElement>('input[aria-label="Headers value"]')!,
+      "NewProject",
+    );
+    await setInput(
+      container.querySelector<HTMLInputElement>(
+        'input[aria-label="HTTP transport options value"]',
+      )!,
+      "true",
+    );
+    await setInput(
+      container.querySelector<HTMLInputElement>(
+        'input[aria-label="Generation parameters value"]',
+      )!,
+      "0.7",
+    );
+    await submit();
+
+    expect(api.updateProfile).toHaveBeenCalledWith("local", expect.objectContaining({
+      headers: { "X-Project": "NewProject" },
+      httpx_kwargs: { verify: true },
+      generation: { temperature: 0.7 },
+    }));
   });
 
   it("discovers using an agent's effective default profile and can save or clear an override", async () => {

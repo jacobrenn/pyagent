@@ -92,7 +92,7 @@ async function importSaved() {
 
 async function submit(text = "continue") {
   await act(async () => {
-    const textarea = container.querySelector("textarea")!;
+    const textarea = container.querySelector<HTMLTextAreaElement>(".composer textarea")!;
     textarea.value = text;
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -103,6 +103,28 @@ async function submit(text = "continue") {
 
 async function flushSaves() {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 160)); });
+}
+
+async function addGenerationRow(key: string, value: string) {
+  await click("+ Add parameter");
+  let rows = container.querySelectorAll(".generation-setting .repeatable-row");
+  let row = rows[rows.length - 1];
+  const keyInput = row.querySelector<HTMLInputElement>(
+    'input[aria-label="Generation overrides name"]',
+  )!;
+  await act(async () => {
+    keyInput.value = key;
+    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  rows = container.querySelectorAll(".generation-setting .repeatable-row");
+  row = rows[rows.length - 1];
+  const valueInput = row.querySelector<HTMLInputElement>(
+    'input[aria-label="Generation overrides value"]',
+  )!;
+  await act(async () => {
+    valueInput.value = value;
+    valueInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 describe("browser checkpoint resumption", () => {
@@ -161,7 +183,7 @@ describe("browser checkpoint resumption", () => {
     await importSaved();
     await submit();
     expect(container.textContent).toContain("No saved continuation");
-    expect(container.querySelector("textarea")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")!.disabled).toBe(true);
     await flushSaves();
     const saved = vi.mocked(saveConversation).mock.calls.at(-1)![0];
     expect(saved.resumeFromRunId).toBeUndefined();
@@ -169,7 +191,7 @@ describe("browser checkpoint resumption", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     await click("Fork locally with current settings");
     expect(container.querySelectorAll(".conversation-item")).toHaveLength(3);
-    expect(container.querySelector("textarea")!.disabled).toBe(false);
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")!.disabled).toBe(false);
     await submit("review side effects");
     const payload = vi.mocked(api.streamRun).mock.calls.at(-1)![0];
     expect(payload.resume_from_run_id).toBeUndefined();
@@ -185,7 +207,7 @@ describe("browser checkpoint resumption", () => {
     await importSaved();
     await submit();
     expect(container.textContent).toContain("tool failed");
-    expect(container.querySelector("textarea")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")!.disabled).toBe(true);
     await submit("retry");
     expect(api.streamRun).toHaveBeenCalledTimes(1);
     await importSaved();
@@ -195,7 +217,7 @@ describe("browser checkpoint resumption", () => {
     await submit();
     await click("Stop");
     expect(container.textContent).toContain("Run stopped by user");
-    expect(container.querySelector("textarea")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")!.disabled).toBe(true);
     expect(api.streamRun).toHaveBeenCalledTimes(2);
   });
 
@@ -230,7 +252,7 @@ describe("browser checkpoint resumption", () => {
     await submit();
     expect(container.textContent).toContain("without a terminal event");
     expect(container.textContent).toContain("partial answer");
-    expect(container.querySelector("textarea")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")!.disabled).toBe(true);
   });
 
   it("restores persisted checkpoint mode and leaves legacy local conversations unchanged", async () => {
@@ -254,5 +276,26 @@ describe("browser checkpoint resumption", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("PYAGENT_SESSION_API");
     expect(container.querySelectorAll(".conversation-item")).toHaveLength(1);
     expect(api.streamRun).not.toHaveBeenCalled();
+  });
+
+  it("sends per-conversation generation overrides with ad hoc runs", async () => {
+    await mount();
+    await flushSaves();
+    await addGenerationRow("temperature", "0.2");
+    await addGenerationRow("max_tokens", "256");
+    await submit("hello");
+
+    const payload = vi.mocked(api.streamRun).mock.calls.at(-1)![0];
+    expect(payload.generation).toEqual({ temperature: 0.2, max_tokens: 256 });
+  });
+
+  it("blocks a run when a generation value is not valid JSON", async () => {
+    await mount();
+    await flushSaves();
+    await addGenerationRow("temperature", "not json");
+    await submit("hello");
+
+    expect(api.streamRun).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Invalid generation overrides");
   });
 });

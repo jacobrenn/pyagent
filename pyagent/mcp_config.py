@@ -618,3 +618,33 @@ def redacted_server_dict(server: McpServerConfig) -> dict[str, Any]:
     if missing:
         data["missing_env"] = list(dict.fromkeys(missing))
     return data
+
+
+def preserve_redacted_values(
+    existing: McpServerConfig, data: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Restore stored secrets when an update echoes redacted display values.
+
+    API responses mask every ``env``/``headers`` value with ``SECRET_MASK``
+    and mask URL credentials/query strings. Clients can send those display
+    placeholders back unchanged while editing other fields; substitute the
+    stored values so a round-trip does not destroy them. A value that differs
+    from the placeholder is treated as an intentional replacement.
+    """
+    merged = dict(data)
+    for field_name in ("env", "headers"):
+        values = merged.get(field_name)
+        if not isinstance(values, dict):
+            continue
+        stored = getattr(existing, field_name)
+        merged[field_name] = {
+            key: stored[key]
+            if value == SECRET_MASK and key in stored
+            else value
+            for key, value in values.items()
+        }
+    if existing.transport == TRANSPORT_HTTP:
+        url = merged.get("url")
+        if isinstance(url, str) and url == redacted_server_dict(existing).get("url"):
+            merged["url"] = existing.url
+    return merged

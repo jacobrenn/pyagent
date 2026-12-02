@@ -871,7 +871,10 @@ class PyAgentClient:
         Args:
             name: Server to update.
             command/args/env/cwd/url/headers/enabled: Fields to replace.
-                ``env`` and ``headers`` replace the whole mapping.
+                ``env`` and ``headers`` replace the whole mapping. Values
+                equal to the redacted placeholder (``"********"``) and a
+                masked URL echoed from :meth:`get_mcp_server` preserve the
+                stored secrets.
             clear: Field names to clear entirely (send explicit nulls), e.g.
                 ``("url", "headers")`` when switching an HTTP server to stdio.
 

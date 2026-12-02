@@ -28,6 +28,7 @@ from .mcp_config import (
     McpConfigError,
     default_mcp_config_path,
     load_mcp_config,
+    preserve_redacted_values,
     remove_server,
     server_from_dict,
     server_to_dict,
@@ -1380,6 +1381,7 @@ def update_mcp_server(name: str, request: McpServerRequest) -> McpServerEntry:
                 data.pop(field_name, None)
             else:
                 data[field_name] = value
+    data = preserve_redacted_values(existing, data)
     try:
         server = server_from_dict(name, data)
     except McpConfigError as exc:

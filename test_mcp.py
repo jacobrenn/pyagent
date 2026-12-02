@@ -17,6 +17,7 @@ from pyagent.mcp_config import (
     McpConfigError,
     McpServerConfig,
     load_mcp_config,
+    preserve_redacted_values,
     qualify_tool_name,
     redacted_server_dict,
     resolve_server,
@@ -110,6 +111,37 @@ class McpConfigTests(unittest.TestCase):
         self.assertEqual(fake.env, {"TOKEN": "abc"})
         self.assertEqual(loaded.get("web").headers, {
                          "Authorization": "Bearer xyz"})
+
+    def test_preserve_redacted_values_restores_only_masked_secrets(self):
+        stdio = McpServerConfig(
+            name="fake", transport="stdio", command="python3",
+            env={"TOKEN": "secret", "EMPTY": ""},
+        )
+        redacted = redacted_server_dict(stdio)
+        merged = preserve_redacted_values(stdio, {
+            "env": {**redacted["env"], "NEW": "value"},
+        })
+        self.assertEqual(
+            merged["env"],
+            {"TOKEN": "secret", "EMPTY": "", "NEW": "value"},
+        )
+        replaced = preserve_redacted_values(
+            stdio, {"env": {"TOKEN": "replacement"}})
+        self.assertEqual(replaced["env"], {"TOKEN": "replacement"})
+
+        web = McpServerConfig(
+            name="web", transport="http",
+            url="https://user:pass@example.com/mcp?token=secret",
+            headers={"Authorization": "Bearer secret"},
+        )
+        redacted_web = redacted_server_dict(web)
+        merged_web = preserve_redacted_values(web, {
+            "url": redacted_web["url"],
+            "headers": redacted_web["headers"],
+        })
+        self.assertEqual(merged_web["url"], web.url)
+        self.assertEqual(
+            merged_web["headers"], {"Authorization": "Bearer secret"})
 
     def test_unknown_server_keys_preserved(self):
         path = self.user_dir / "mcp.json"
@@ -518,6 +550,47 @@ class McpApiTests(unittest.TestCase):
         response = self.client.delete("/mcp/fake")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.client.get("/mcp").json()["servers"], [])
+
+    def test_update_preserves_redacted_secrets(self):
+        write_config(self.user_dir, {
+            "fake": {
+                "command": "python", "args": ["server.py"],
+                "env": {"TOKEN": "secret"}, "cwd": "/tmp",
+            },
+            "web": {
+                "url": "https://user:pass@example.com/mcp?token=secret",
+                "headers": {"Authorization": "Bearer secret"},
+            },
+        })
+        parsed = load_mcp_config(user_dir=self.user_dir)
+
+        fake = parsed.get("fake")
+        redacted = redacted_server_dict(fake)
+        response = self.client.put("/mcp/fake", json={
+            "env": redacted["env"], "cwd": "/srv",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = load_mcp_config(user_dir=self.user_dir).get("fake")
+        self.assertEqual(stored.env, {"TOKEN": "secret"})
+        self.assertEqual(stored.cwd, "/srv")
+
+        response = self.client.put(
+            "/mcp/fake", json={"env": {"TOKEN": "replacement"}})
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = load_mcp_config(user_dir=self.user_dir).get("fake")
+        self.assertEqual(stored.env, {"TOKEN": "replacement"})
+
+        web = parsed.get("web")
+        redacted_web = redacted_server_dict(web)
+        response = self.client.put("/mcp/web", json={
+            "url": redacted_web["url"],
+            "headers": redacted_web["headers"],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = load_mcp_config(user_dir=self.user_dir).get("web")
+        self.assertEqual(stored.url, web.url)
+        self.assertEqual(
+            stored.headers, {"Authorization": "Bearer secret"})
 
     def test_create_conflict_and_validation(self):
         write_config(self.user_dir, {"dup": {"command": "true"}})

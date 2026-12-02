@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "./api/client";
 import { AgentsPage } from "./pages/AgentsPage";
 import { ChatPage } from "./pages/ChatPage";
+import { McpPage } from "./pages/McpPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { ResourcesPage } from "./pages/ResourcesPage";
 import type {
@@ -11,13 +12,14 @@ import type {
   RuntimeInfo,
 } from "./types";
 
-type Page = "chat" | "profiles" | "resources" | "agents";
+type Page = "chat" | "profiles" | "resources" | "agents" | "mcp";
 
 function pageFromHash(): Page {
   const route = window.location.hash.split("?", 1)[0];
   if (route === "#/profiles") return "profiles";
   if (route === "#/resources") return "resources";
   if (route === "#/agents") return "agents";
+  if (route === "#/mcp") return "mcp";
   return "chat";
 }
 
@@ -127,6 +129,12 @@ export function App() {
             Resources
           </button>
           <button
+            class={page === "mcp" ? "is-active" : ""}
+            onClick={() => navigate("mcp")}
+          >
+            MCP
+          </button>
+          <button
             class={page === "profiles" ? "is-active" : ""}
             onClick={() => navigate("profiles")}
           >
@@ -169,6 +177,7 @@ export function App() {
           />
         )}
         {page === "resources" && <ResourcesPage />}
+        {page === "mcp" && <McpPage />}
         {page === "profiles" && (
           <ProfilesPage
             profiles={profiles}

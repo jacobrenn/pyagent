@@ -2,6 +2,12 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api/client";
 import { ModelPicker } from "../components/ModelPicker";
 import {
+  KeyValueEditor,
+  type KeyValueRow,
+  rowsFromRecord,
+  rowsToRecord,
+} from "../components/KeyValueEditor";
+import {
   buildProfileCreatePayload,
   buildProfileUpdatePayload,
   type ProfileDraft,
@@ -54,14 +60,6 @@ function draftForProfile(profile: Profile): ProfileDraft {
   };
 }
 
-function parseObject(value: string, label: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(value || "{}");
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`${label} must be a JSON object.`);
-  }
-  return parsed as Record<string, unknown>;
-}
-
 export function ProfilesPage({
   profiles,
   loading,
@@ -71,9 +69,9 @@ export function ProfilesPage({
   const [selectedName, setSelectedName] = useState("");
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<ProfileDraft>(blankDraft());
-  const [headersText, setHeadersText] = useState("{}");
-  const [transportText, setTransportText] = useState("{}");
-  const [generationText, setGenerationText] = useState("{}");
+  const [headersRows, setHeadersRows] = useState<KeyValueRow[]>([]);
+  const [transportRows, setTransportRows] = useState<KeyValueRow[]>([]);
+  const [generationRows, setGenerationRows] = useState<KeyValueRow[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -93,9 +91,9 @@ export function ProfilesPage({
     if (!creating && selected) {
       const nextDraft = draftForProfile(selected);
       setDraft(nextDraft);
-      setHeadersText(JSON.stringify(nextDraft.headers, null, 2));
-      setTransportText(JSON.stringify(nextDraft.httpxKwargs, null, 2));
-      setGenerationText(JSON.stringify(nextDraft.generation ?? {}, null, 2));
+      setHeadersRows(rowsFromRecord(nextDraft.headers, "string"));
+      setTransportRows(rowsFromRecord(nextDraft.httpxKwargs, "json"));
+      setGenerationRows(rowsFromRecord(nextDraft.generation ?? {}, "json"));
       setError("");
       setNotice("");
     }
@@ -106,9 +104,9 @@ export function ProfilesPage({
     setCreating(true);
     setSelectedName("");
     setDraft(next);
-    setHeadersText("{}");
-    setTransportText("{}");
-    setGenerationText("{}");
+    setHeadersRows([]);
+    setTransportRows([]);
+    setGenerationRows([]);
     setError("");
     setNotice("");
   };
@@ -128,15 +126,23 @@ export function ProfilesPage({
     setNotice("");
     setSaving(true);
     try {
-      const headers = parseObject(headersText, "Headers");
-      if (Object.values(headers).some((value) => typeof value !== "string")) {
-        throw new Error("Every header value must be a string.");
-      }
       const finalizedDraft: ProfileDraft = {
         ...draft,
-        headers: headers as Record<string, string>,
-        httpxKwargs: parseObject(transportText, "HTTP transport options"),
-        generation: parseObject(generationText, "Generation parameters"),
+        headers: rowsToRecord(
+          headersRows,
+          "Headers",
+          "string",
+        ) as Record<string, string>,
+        httpxKwargs: rowsToRecord(
+          transportRows,
+          "HTTP transport options",
+          "json",
+        ),
+        generation: rowsToRecord(
+          generationRows,
+          "Generation parameters",
+          "json",
+        ),
       };
       if (creating) {
         await api.createProfile(buildProfileCreatePayload(finalizedDraft));
@@ -364,12 +370,15 @@ export function ProfilesPage({
                       Hidden values: {selected.redacted_headers.join(", ")}. Replacing headers removes hidden values unless they are entered again.
                     </p>
                   ) : null}
-                  <textarea
-                    rows={7}
-                    value={headersText}
+                  <KeyValueEditor
+                    label="Headers"
+                    hint="string values"
+                    rows={headersRows}
+                    onChange={setHeadersRows}
+                    mode="string"
+                    keyPlaceholder="Header"
+                    valuePlaceholder="value"
                     disabled={!creating && !draft.replaceHeaders}
-                    onInput={(event) => setHeadersText(event.currentTarget.value)}
-                    spellcheck={false}
                   />
                 </details>
                 <details>
@@ -384,17 +393,22 @@ export function ProfilesPage({
                       Replace the complete transport mapping
                     </label>
                   )}
-                  {transportText.includes("<redacted>") && (
+                  {transportRows.some((row) =>
+                    row.value.includes("<redacted>"),
+                  ) && (
                     <p class="field-warning">
                       This mapping contains hidden values. Re-enter them before replacing the mapping.
                     </p>
                   )}
-                  <textarea
-                    rows={7}
-                    value={transportText}
+                  <KeyValueEditor
+                    label="HTTP transport options"
+                    hint="JSON values"
+                    rows={transportRows}
+                    onChange={setTransportRows}
+                    mode="json"
+                    keyPlaceholder="Option"
+                    valuePlaceholder="JSON value"
                     disabled={!creating && !draft.replaceTransport}
-                    onInput={(event) => setTransportText(event.currentTarget.value)}
-                    spellcheck={false}
                   />
                 </details>
                 <details>
@@ -411,15 +425,18 @@ export function ProfilesPage({
                   )}
                   <p class="field-warning">
                     Keys: temperature, top_p, top_k, max_tokens (-1 = unlimited), seed,
-                    frequency_penalty, presence_penalty, stop, extra. Merged per key on update;
-                    null deletes a key; {} clears everything.
+                    frequency_penalty, presence_penalty, stop, extra. Values are JSON;
+                    null deletes a key and removing every row clears the mapping.
                   </p>
-                  <textarea
-                    rows={7}
-                    value={generationText}
+                  <KeyValueEditor
+                    label="Generation parameters"
+                    hint="JSON values"
+                    rows={generationRows}
+                    onChange={setGenerationRows}
+                    mode="json"
+                    keyPlaceholder="Parameter"
+                    valuePlaceholder="JSON value"
                     disabled={!creating && !draft.replaceGeneration}
-                    onInput={(event) => setGenerationText(event.currentTarget.value)}
-                    spellcheck={false}
                   />
                 </details>
               </div>

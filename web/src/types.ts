@@ -99,6 +99,40 @@ export interface ExtensionsResponse {
   disabled: ExtensionItem[];
 }
 
+export interface McpServerEntry {
+  name: string;
+  transport: string;
+  enabled: boolean;
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string | null;
+  url: string | null;
+  headers: Record<string, string>;
+  missing_env: string[];
+  status: string;
+  tool_count: number;
+  tools: string[];
+  error: string | null;
+}
+
+export interface McpListResponse {
+  enabled: boolean;
+  config_path: string;
+  servers: McpServerEntry[];
+  error: string | null;
+}
+
+export interface McpTestResponse {
+  server: string;
+  ok: boolean;
+  transport: string | null;
+  latency_ms: number | null;
+  tool_count: number;
+  tools: string[];
+  error: string | null;
+}
+
 export interface ResourceItem {
   label: string;
   path: string;
@@ -108,6 +142,19 @@ export interface ResourceListResponse {
   kind: string;
   root: string;
   items: ResourceItem[];
+}
+
+export interface ResourceContentResponse {
+  kind: string;
+  label: string;
+  path: string;
+  content: string;
+}
+
+export interface PromptUseResponse {
+  message: string;
+  source: string;
+  destination: string;
 }
 
 export interface AgentDefinition {
@@ -197,6 +244,7 @@ export interface RunRequest {
   model?: string;
   cwd?: string;
   skills?: string[];
+  generation?: Record<string, unknown>;
 }
 
 export interface SavedRunSummary {
@@ -257,6 +305,7 @@ export interface Conversation {
   model: string;
   cwd: string;
   skills: string[];
+  generation?: Record<string, unknown>;
   agent?: string;
   agentRevision?: number;
   importedFromRunId?: string;

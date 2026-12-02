@@ -2,6 +2,12 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api/client";
 import { ModelPicker } from "../components/ModelPicker";
 import {
+  KeyValueEditor,
+  type KeyValueRow,
+  rowsFromRecord,
+  rowsToRecord,
+} from "../components/KeyValueEditor";
+import {
   groupMcpTools,
   isToolAllowed,
   setMcpServerAllowed,
@@ -40,7 +46,7 @@ interface AgentDraft {
   tools: string[];
   capabilities: string;
   labels: string;
-  generation: string;
+  generation: KeyValueRow[];
 }
 
 function blankDraft(): AgentDraft {
@@ -57,7 +63,7 @@ function blankDraft(): AgentDraft {
     tools: [],
     capabilities: "",
     labels: "{}",
-    generation: "",
+    generation: [],
   };
 }
 
@@ -75,7 +81,7 @@ function draftForAgent(agent: AgentDefinition): AgentDraft {
     tools: [...(agent.tools ?? [])],
     capabilities: agent.capabilities.join(", "),
     labels: JSON.stringify(agent.labels, null, 2),
-    generation: agent.generation ? JSON.stringify(agent.generation, null, 2) : "",
+    generation: rowsFromRecord(agent.generation ?? {}, "json"),
   };
 }
 
@@ -88,16 +94,6 @@ function parseLabels(value: string): Record<string, string> {
     throw new Error("Every label value must be a string.");
   }
   return parsed as Record<string, string>;
-}
-
-function parseGeneration(value: string): Record<string, unknown> | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const parsed: unknown = JSON.parse(trimmed);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Generation parameters must be a JSON object.");
-  }
-  return parsed as Record<string, unknown>;
 }
 
 function parseMaxIterations(value: string): number | null {
@@ -241,19 +237,26 @@ export function AgentsPage({
     );
   };
 
-  const payload = (): Record<string, unknown> => ({
-    description: draft.description.trim(),
-    profile: draft.profile || null,
-    model: draft.model.trim() || null,
-    prompt: draft.prompt || null,
-    skills: draft.skills,
-    tools: draft.allTools ? null : draft.tools,
-    workspace: draft.workspace.trim() || null,
-    max_iterations: parseMaxIterations(draft.maxIterations),
-    labels: parseLabels(draft.labels),
-    capabilities: commaList(draft.capabilities),
-    generation: parseGeneration(draft.generation),
-  });
+  const payload = (): Record<string, unknown> => {
+    const generation = rowsToRecord(
+      draft.generation,
+      "Generation parameters",
+      "json",
+    );
+    return {
+      description: draft.description.trim(),
+      profile: draft.profile || null,
+      model: draft.model.trim() || null,
+      prompt: draft.prompt || null,
+      skills: draft.skills,
+      tools: draft.allTools ? null : draft.tools,
+      workspace: draft.workspace.trim() || null,
+      max_iterations: parseMaxIterations(draft.maxIterations),
+      labels: parseLabels(draft.labels),
+      capabilities: commaList(draft.capabilities),
+      generation: Object.keys(generation).length ? generation : null,
+    };
+  };
 
   const save = async () => {
     setSaving(true);
@@ -600,16 +603,18 @@ export function AgentsPage({
                       spellcheck={false}
                     />
                   </label>
-                  <label>
-                    <span>Generation parameters <small>JSON object; blank inherits the profile</small></span>
-                    <textarea
-                      rows={5}
-                      value={draft.generation}
-                      onInput={(event) => updateDraft("generation", event.currentTarget.value)}
-                      spellcheck={false}
-                      placeholder={'{"temperature": 0.2, "max_tokens": 2048}'}
+                  <div class="form-grid__wide">
+                    <KeyValueEditor
+                      label="Generation parameters"
+                      hint="JSON values; blank inherits the profile"
+                      rows={draft.generation}
+                      onChange={(rows) => updateDraft("generation", rows)}
+                      mode="json"
+                      keyPlaceholder="Parameter"
+                      valuePlaceholder="JSON value"
+                      addLabel="parameter"
                     />
-                  </label>
+                  </div>
                 </div>
               </details>
 

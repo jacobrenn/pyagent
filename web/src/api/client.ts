@@ -4,7 +4,12 @@ import type {
   AgentsResponse,
   AgentValidation,
   ExtensionsResponse,
+  McpListResponse,
+  McpServerEntry,
+  McpTestResponse,
   ProfilesResponse,
+  PromptUseResponse,
+  ResourceContentResponse,
   ResourceInstallInput,
   ResourceListResponse,
   RunRequest,
@@ -156,6 +161,48 @@ export const api = {
     requestJson(`/extensions/${encodeURIComponent(name)}`, { method: "DELETE" }),
 
   listPrompts: () => requestJson<ResourceListResponse>("/prompts"),
+  installPrompt: (input: ResourceInstallInput) =>
+    installResource("/prompts/install", input),
+  showPrompt: (name: string) =>
+    requestJson<ResourceContentResponse>(`/prompts/${encodedPath(name)}`),
+  usePrompt: (name: string) =>
+    requestJson<PromptUseResponse>(`/prompts/${encodedPath(name)}/use`, {
+      method: "POST",
+    }),
+  deletePrompt: (name: string) =>
+    requestJson<{ message?: string }>(`/prompts/${encodedPath(name)}`, {
+      method: "DELETE",
+    }),
+
+  listMcpServers: () => requestJson<McpListResponse>("/mcp"),
+  createMcpServer: (payload: Record<string, unknown>) =>
+    requestJson<McpServerEntry>("/mcp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getMcpServer: (name: string) =>
+    requestJson<McpServerEntry>(`/mcp/${encodeURIComponent(name)}`),
+  updateMcpServer: (name: string, payload: Record<string, unknown>) =>
+    requestJson<McpServerEntry>(`/mcp/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteMcpServer: (name: string) =>
+    requestJson<{ message?: string }>(`/mcp/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  enableMcpServer: (name: string) =>
+    requestJson<McpServerEntry>(`/mcp/${encodeURIComponent(name)}/enable`, {
+      method: "POST",
+    }),
+  disableMcpServer: (name: string) =>
+    requestJson<McpServerEntry>(`/mcp/${encodeURIComponent(name)}/disable`, {
+      method: "POST",
+    }),
+  testMcpServer: (name: string) =>
+    requestJson<McpTestResponse>(`/mcp/${encodeURIComponent(name)}/test`, {
+      method: "POST",
+    }),
 
   listAgents: () => requestJson<AgentsResponse>("/agents"),
   createAgent: (payload: Record<string, unknown>) =>
@@ -214,6 +261,7 @@ export const api = {
       resume_from_run_id?: string;
       revision?: number;
       cwd?: string;
+      generation?: Record<string, unknown>;
     },
     onEvent: (event: StreamEvent) => void,
     options: { signal?: AbortSignal; includeDebug?: boolean } = {},

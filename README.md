@@ -597,14 +597,18 @@ pyagent serve
 Open <http://127.0.0.1:8000/ui/> (or the server root) for the bundled browser UI. The first release includes:
 
 - streaming chat with visible tool calls/results and a Stop control
-- per-conversation profile, model, working-directory, skill, and debug controls
+- per-conversation profile, model, working-directory, skill, generation override, and debug controls
 - browser-local conversation history stored in IndexedDB, with a local-storage fallback
 - opt-in server checkpoint browsing/import and explicit saved-checkpoint continuation (`PYAGENT_SESSION_API=on`)
 - profile creation, editing, deletion, default selection, and endpoint model discovery with dropdown selection
-- a resource manager for uploading, installing, enabling/disabling, and deleting tools, skills, and extensions
+- key/value editors for profile headers, HTTP transport options, generation parameters, and MCP environment/header mappings
+- a resource manager for uploading, installing, enabling/disabling, and deleting tools, skills, prompts, and extensions, with prompt preview and activation
+- an MCP server manager for adding stdio/Streamable HTTP servers, editing, testing connections, enabling/disabling, deleting, and inspecting exposed tools
 - a versioned agent editor with resource selection, validation, revision history, and **Run in chat**
 - ad hoc and stored-agent conversations using the same streaming transcript and Stop control
 - secret-preserving profile updates: blank credentials preserve existing values, while explicit clear controls send `null`
+
+Header values are edited as plain strings. Generation parameters and HTTP transport options use JSON values, so numbers, booleans, arrays, and nested objects such as `stop` and `extra` round-trip without being flattened into strings. Add/remove rows as needed; empty rows are ignored, while duplicate names and invalid JSON are reported before saving.
 
 On **Profiles** and **Agents**, choose **Discover models** beside the model field to load an endpoint's models into a dropdown. The Profiles page uses the saved connection settings (save a new profile before discovering); the Agents page uses the selected profile, or the effective default profile when inheriting. Discovery preserves your current model selection. Agents can choose **Use profile model** to clear an override, and **Enter a model manually** remains available for models not listed by the endpoint. If discovery fails or returns no models, you can still enter a model name manually.
 
@@ -664,7 +668,7 @@ Endpoints:
 - `GET /mcp` — list MCP servers with redacted configuration and live connection status/tool counts
 - `POST /mcp` — add an MCP server (provide `command` for stdio or `url` for Streamable HTTP)
 - `GET /mcp/{name}` — show one server's redacted configuration and status
-- `PUT /mcp/{name}` — update a server; omitted fields are preserved, explicit `null` clears, `env`/`headers` replace the mapping
+- `PUT /mcp/{name}` — update a server; omitted fields are preserved, explicit `null` clears, `env`/`headers` replace the mapping; `********` placeholders and a masked URL echoed from `GET` preserve stored secrets
 - `DELETE /mcp/{name}` — remove a server from `~/.pyagent/mcp.json`
 - `POST /mcp/{name}/enable` / `POST /mcp/{name}/disable` — toggle a server
 - `POST /mcp/{name}/test` — connect now and report latency and exposed tools
@@ -1130,6 +1134,8 @@ pyagent prompts remove coder.md
 
 Installed prompt files live under `~/.pyagent/system_prompts/`. `pyagent prompts use <name>` copies the selected prompt to the active system prompt path (`~/.pyagent/system_prompt.txt` by default, or `PYAGENT_SYSTEM_PROMPT_PATH` when set) and leaves the installed copy in place.
 
+The **Resources → Prompts** tab in `pyagent serve` provides the same operations: install from a URL or upload a `.txt`/`.md` file, preview the content, **Use** it to replace the active system prompt, or delete it. Installing a prompt does not activate it.
+
 Notes:
 
 - `/prompt` shows the currently active system prompt in the TUI.
@@ -1368,6 +1374,22 @@ pyagent mcp remove github
 /mcp disable github
 /mcp remove github
 ```
+
+### Managing MCP servers from the browser UI
+
+The **MCP** page in `pyagent serve` lists configured servers with live status,
+transport, and tool counts. It supports:
+
+- adding stdio servers (`command`, ordered `args`, `env`, `cwd`) or
+  Streamable HTTP servers (`url`, `headers`), with an enable/disable toggle
+- editing existing servers, including switching transports
+- testing a connection and viewing latency, exposed tools, or the error
+- enabling/disabling and deleting servers
+
+Environment and header values may use `${VAR}` references. Existing values are
+masked in API responses; leaving a `********` placeholder unchanged preserves
+the stored value, while entering a new value replaces it. URL credentials and
+query strings are masked the same way.
 
 ### How MCP tools behave
 

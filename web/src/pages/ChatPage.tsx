@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, ApiError } from "../api/client";
 import { Transcript } from "../components/Transcript";
 import { SavedSessions } from "../components/SavedSessions";
+import {
+  KeyValueEditor,
+  type KeyValueRow,
+  rowsFromRecord,
+  rowsToRecord,
+} from "../components/KeyValueEditor";
 import { checkpointRequest, completedCheckpoint, forkCheckpointLocally, importCheckpoint } from "../state/checkpoints";
 import {
   deleteConversation,
@@ -61,6 +67,7 @@ function newConversation(
     model: profile?.model ?? "",
     cwd: ".",
     skills: [],
+    generation: {},
     agent: agent?.name,
     agentRevision: agent?.revision,
     messages: [],
@@ -84,6 +91,8 @@ export function ChatPage({
   const [runStatus, setRunStatus] = useState("Ready");
   const [includeDebug, setIncludeDebug] = useState(false);
   const [debugEvents, setDebugEvents] = useState<StreamEvent[]>([]);
+  const [generationRows, setGenerationRows] = useState<KeyValueRow[]>([]);
+  const [generationError, setGenerationError] = useState("");
   const [skills, setSkills] = useState<Skill[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [models, setModels] = useState<string[]>([]);
@@ -111,6 +120,12 @@ export function ChatPage({
     (profile) => profile.name === profiles?.effective_default_profile,
   );
   const active = conversations.find((item) => item.id === activeId) ?? null;
+
+  useEffect(() => {
+    setGenerationRows(rowsFromRecord(active?.generation ?? {}, "json"));
+    setGenerationError("");
+  }, [active?.id]);
+
   const selectedProfile = profileList.find(
     (profile) => profile.name === active?.profile,
   );
@@ -197,6 +212,29 @@ export function ChatPage({
         return updated;
       }),
     );
+  };
+
+  const updateGenerationRows = (rows: KeyValueRow[]) => {
+    setGenerationRows(rows);
+    if (!active) return;
+    try {
+      const generation = rowsToRecord(
+        rows,
+        "Generation overrides",
+        "json",
+      );
+      setGenerationError("");
+      updateConversation(active.id, (conversation) => ({
+        ...conversation,
+        generation,
+      }));
+    } catch (caught) {
+      setGenerationError(
+        caught instanceof Error
+          ? caught.message
+          : "Invalid generation overrides.",
+      );
+    }
   };
 
   const createNewConversation = () => {
@@ -447,6 +485,26 @@ export function ChatPage({
       || (active.checkpointMode && !active.resumeFromRunId)) {
       return;
     }
+    let generation: Record<string, unknown> | undefined;
+    if (!active.checkpointMode) {
+      try {
+        const parsed = rowsToRecord(
+          generationRows,
+          "Generation overrides",
+          "json",
+        );
+        generation = Object.keys(parsed).length ? parsed : undefined;
+        setGenerationError("");
+      } catch (caught) {
+        setGenerationError(
+          caught instanceof Error
+            ? caught.message
+            : "Invalid generation overrides.",
+        );
+        setRunStatus("Invalid generation overrides");
+        return;
+      }
+    }
     busyRef.current = true;
     const resumePayload = checkpointRequest(active, prompt);
 
@@ -491,6 +549,7 @@ export function ChatPage({
             messages: history,
             revision: active.agentRevision,
             cwd: active.cwd || ".",
+            ...(generation ? { generation } : {}),
           },
           onEvent,
           { signal: controller.signal, includeDebug },
@@ -504,6 +563,7 @@ export function ChatPage({
             model: active.model || undefined,
             cwd: active.cwd || ".",
             skills: active.skills,
+            ...(generation ? { generation } : {}),
           },
           onEvent,
           { signal: controller.signal, includeDebug },
@@ -728,6 +788,28 @@ export function ChatPage({
                   }
                 />
               </label>
+            </div>
+            <div class="generation-setting">
+              <KeyValueEditor
+                label="Generation overrides"
+                hint={`JSON values merged over ${
+                  active.agent ? "the agent definition" : "the profile"
+                }`}
+                rows={generationRows}
+                onChange={updateGenerationRows}
+                mode="json"
+                keyPlaceholder="Parameter"
+                valuePlaceholder="JSON value"
+                addLabel="parameter"
+                disabled={streaming || active.checkpointMode}
+              />
+              <small>
+                Keys: temperature, top_p, top_k, max_tokens (-1 = unlimited),
+                seed, frequency_penalty, presence_penalty, stop, extra.
+              </small>
+              {generationError && (
+                <small class="generation-error">{generationError}</small>
+              )}
             </div>
             {!active.agent && <div class="skills-setting">
               <div>

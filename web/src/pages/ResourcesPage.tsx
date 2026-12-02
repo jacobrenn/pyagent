@@ -2,18 +2,21 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api/client";
 import type {
   ExtensionsResponse,
+  ResourceContentResponse,
   ResourceInstallInput,
+  ResourceListResponse,
   Skill,
   SkillsResponse,
   ToolsResponse,
 } from "../types";
 
-type ResourceTab = "tools" | "skills" | "extensions";
+type ResourceTab = "tools" | "skills" | "prompts" | "extensions";
 type SourceMode = "url" | "file";
 
 function resourceTitle(tab: ResourceTab): string {
   if (tab === "tools") return "Tool";
   if (tab === "skills") return "Skill";
+  if (tab === "prompts") return "Prompt";
   return "Extension";
 }
 
@@ -21,7 +24,9 @@ export function ResourcesPage() {
   const [tab, setTab] = useState<ResourceTab>("tools");
   const [tools, setTools] = useState<ToolsResponse | null>(null);
   const [skills, setSkills] = useState<SkillsResponse | null>(null);
+  const [prompts, setPrompts] = useState<ResourceListResponse | null>(null);
   const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
+  const [promptView, setPromptView] = useState<ResourceContentResponse | null>(null);
   const [cwd, setCwd] = useState(".");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
@@ -36,13 +41,16 @@ export function ResourcesPage() {
   const refresh = async (skillCwd = cwd) => {
     setLoading(true);
     try {
-      const [nextTools, nextSkills, nextExtensions] = await Promise.all([
-        api.listTools(),
-        api.listSkills(skillCwd || "."),
-        api.listExtensions(),
-      ]);
+      const [nextTools, nextSkills, nextPrompts, nextExtensions] =
+        await Promise.all([
+          api.listTools(),
+          api.listSkills(skillCwd || "."),
+          api.listPrompts(),
+          api.listExtensions(),
+        ]);
       setTools(nextTools);
       setSkills(nextSkills);
+      setPrompts(nextPrompts);
       setExtensions(nextExtensions);
       setError("");
     } catch (caught) {
@@ -88,6 +96,7 @@ export function ResourcesPage() {
     await runAction(`Install ${resourceTitle(tab).toLowerCase()}`, async () => {
       if (tab === "tools") return api.installTool(input);
       if (tab === "skills") return api.installSkill(input);
+      if (tab === "prompts") return api.installPrompt(input);
       return api.installExtension(input);
     });
     setSourceUrl("");
@@ -111,13 +120,28 @@ export function ResourcesPage() {
     [skills],
   );
 
+  const viewPrompt = async (name: string) => {
+    if (promptView?.label === name) {
+      setPromptView(null);
+      return;
+    }
+    setError("");
+    try {
+      setPromptView(await api.showPrompt(name));
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not read prompt.",
+      );
+    }
+  };
+
   return (
     <div class="management-page">
       <section class="management-hero">
         <div>
           <p class="eyebrow">Runtime library</p>
           <h1>Resources</h1>
-          <p>Install and control the tools, skills, and extensions available to agents.</p>
+          <p>Install and control the tools, skills, prompts, and extensions available to agents.</p>
         </div>
         <button class="secondary-button" onClick={() => void refresh()} disabled={loading}>
           {loading ? "Refreshing…" : "Refresh inventory"}
@@ -125,7 +149,7 @@ export function ResourcesPage() {
       </section>
 
       <div class="resource-tabs" role="tablist" aria-label="Resource type">
-        {(["tools", "skills", "extensions"] as ResourceTab[]).map((item) => (
+        {(["tools", "skills", "prompts", "extensions"] as ResourceTab[]).map((item) => (
           <button
             key={item}
             role="tab"
@@ -143,7 +167,9 @@ export function ResourcesPage() {
                 ? tools?.files.length ?? 0
                 : item === "skills"
                   ? installedSkillCount
-                  : (extensions?.enabled.length ?? 0) + (extensions?.disabled.length ?? 0)}
+                  : item === "prompts"
+                    ? prompts?.items.length ?? 0
+                    : (extensions?.enabled.length ?? 0) + (extensions?.disabled.length ?? 0)}
             </small>
           </button>
         ))}
@@ -180,7 +206,11 @@ export function ResourcesPage() {
                 placeholder={
                   tab === "extensions"
                     ? "Git repository, .py, or .zip URL"
-                    : `https://example.com/${tab === "tools" ? "tool.py" : "skill.md"}`
+                    : tab === "tools"
+                      ? "https://example.com/tool.py"
+                      : tab === "skills"
+                        ? "https://example.com/skill.md"
+                        : "https://example.com/prompt.md"
                 }
               />
             </label>
@@ -194,7 +224,9 @@ export function ResourcesPage() {
                     ? ".py,text/x-python"
                     : tab === "skills"
                       ? ".md,.skill,text/markdown,text/plain"
-                      : ".py,.zip,text/x-python,application/zip"
+                      : tab === "prompts"
+                        ? ".txt,.md,text/plain,text/markdown"
+                        : ".py,.zip,text/x-python,application/zip"
                 }
                 onChange={(event) => setSourceFile(event.currentTarget.files?.[0] ?? null)}
               />
@@ -209,7 +241,15 @@ export function ResourcesPage() {
             <input
               value={installName}
               onInput={(event) => setInstallName(event.currentTarget.value)}
-              placeholder={tab === "tools" ? "review_tool.py" : tab === "skills" ? "review.md" : "review_guard"}
+              placeholder={
+                tab === "tools"
+                  ? "review_tool.py"
+                  : tab === "skills"
+                    ? "review.md"
+                    : tab === "prompts"
+                      ? "review.md"
+                      : "review_guard"
+              }
             />
           </label>
           <label class="check-row">
@@ -224,7 +264,7 @@ export function ResourcesPage() {
             {busy.startsWith("Install") ? "Installing…" : `Install ${resourceTitle(tab).toLowerCase()}`}
           </button>
 
-          {tab !== "skills" && (
+          {(tab === "tools" || tab === "extensions") && (
             <div class="scaffold-box">
               <span>Starting from scratch?</span>
               <p>Create a working starter {resourceTitle(tab).toLowerCase()} using the name above.</p>
@@ -235,7 +275,9 @@ export function ResourcesPage() {
           )}
 
           <p class="trust-note">
-            Installed tools and extensions are executable code. Only install sources you trust.
+            {tab === "prompts"
+              ? "Prompts are reusable text files. Installing one does not activate it; choose Use to copy it to the active system prompt."
+              : "Installed tools and extensions are executable code. Only install sources you trust."}
           </p>
         </aside>
 
@@ -257,6 +299,15 @@ export function ResourcesPage() {
               busy={busy}
               onCwdChange={setCwd}
               onDiscover={() => void refresh(cwd)}
+              onAction={runAction}
+            />
+          )}
+          {tab === "prompts" && prompts && (
+            <PromptsInventory
+              prompts={prompts}
+              busy={busy}
+              promptView={promptView}
+              onView={viewPrompt}
               onAction={runAction}
             />
           )}
@@ -414,6 +465,97 @@ function SkillsInventory({
           )}
         </article>
       ))}
+    </>
+  );
+}
+
+function PromptsInventory({
+  prompts,
+  busy,
+  promptView,
+  onView,
+  onAction,
+}: {
+  prompts: ResourceListResponse;
+  promptView: ResourceContentResponse | null;
+  onView: (name: string) => Promise<void>;
+} & ActionProps) {
+  return (
+    <>
+      <InventoryHeader
+        title="Prompts"
+        count={prompts.items.length}
+        meta="Reusable system prompts · Use copies one to the active prompt"
+      />
+      {!prompts.items.length && <EmptyInventory text="No prompts installed yet." />}
+      {prompts.items.map((prompt) => (
+        <article class="resource-row" key={prompt.path}>
+          <div class="resource-icon resource-icon--prompt">P</div>
+          <div class="resource-row__body">
+            <div>
+              <strong>{prompt.label}</strong>
+              {promptView?.label === prompt.label && (
+                <StatusBadge state="viewing" />
+              )}
+            </div>
+            <p>{prompt.path}</p>
+          </div>
+          <div class="row-actions">
+            <button
+              onClick={() => void onView(prompt.label)}
+              disabled={Boolean(busy)}
+            >
+              {promptView?.label === prompt.label ? "Hide" : "View"}
+            </button>
+            <button
+              onClick={() => {
+                if (
+                  confirm(
+                    `Use prompt “${prompt.label}”? This replaces the active system prompt.`,
+                  )
+                ) {
+                  void onAction("Use prompt", () => api.usePrompt(prompt.label));
+                }
+              }}
+              disabled={Boolean(busy)}
+            >
+              Use
+            </button>
+            <button
+              class="danger-button"
+              onClick={() => {
+                if (confirm(`Delete prompt “${prompt.label}”?`)) {
+                  if (promptView?.label === prompt.label) {
+                    void onView(prompt.label);
+                  }
+                  void onAction("Delete prompt", () =>
+                    api.deletePrompt(prompt.label),
+                  );
+                }
+              }}
+              disabled={Boolean(busy)}
+            >
+              Delete
+            </button>
+          </div>
+        </article>
+      ))}
+      {promptView && (
+        <div class="prompt-viewer">
+          <header>
+            <div>
+              <p class="eyebrow">Prompt preview</p>
+              <strong>{promptView.label}</strong>
+            </div>
+            <button onClick={() => void onView(promptView.label)}>Close</button>
+          </header>
+          <pre>{promptView.content}</pre>
+        </div>
+      )}
+      <p class="inventory-footnote">
+        Using a prompt copies it to the active system prompt path and leaves the
+        installed copy in place. Start a new conversation to apply it.
+      </p>
     </>
   );
 }
