@@ -25,6 +25,7 @@ def build_summary(
     with_messages: bool,
     warnings: list[str],
     extra: dict[str, Any] | None = None,
+    thinking: str = "",
 ) -> dict[str, Any]:
     try:
         profile = agent.current_profile()
@@ -52,6 +53,8 @@ def build_summary(
     if with_messages:
         messages = getattr(agent, "messages", None)
         data["messages"] = messages if isinstance(messages, list) else []
+    if thinking:
+        data["thinking"] = thinking
     if extra:
         data.update(extra)
     return data
@@ -89,6 +92,7 @@ def run_and_report(
     stream: bool = False,
     with_messages: bool = False,
     quiet: bool = False,
+    show_thinking: bool = False,
     source: str = "cli",
     warnings: list[str] | None = None,
     extra: dict[str, Any] | None = None,
@@ -116,13 +120,33 @@ def run_and_report(
         return EXIT_ERROR, {"response": "", "error": message, "warnings": warnings}
 
     final_text = ""
+    final_thinking = ""
+    thinking_parts: list[str] = []
+    thinking_open = False
+    thinking_streamed = False
     error_message: str | None = None
     streamed_any = False
 
     try:
         for event in agent.run(prompt):
             event_type = event.get("type")
-            if event_type == "content_delta":
+            if event_type == "thinking_delta":
+                if not show_thinking:
+                    continue
+                delta = str(event.get("delta", ""))
+                if not delta:
+                    continue
+                thinking_parts.append(delta)
+                if stream and not quiet:
+                    if json_output:
+                        _emit_stream_line(
+                            command, {"type": "thinking_delta", "delta": delta})
+                    else:
+                        sys.stderr.write(delta)
+                        sys.stderr.flush()
+                        thinking_open = True
+                        thinking_streamed = True
+            elif event_type == "content_delta":
                 delta = str(event.get("delta", ""))
                 if stream:
                     if json_output:
@@ -130,14 +154,27 @@ def run_and_report(
                             _emit_stream_line(
                                 command, {"type": "content_delta", "delta": delta})
                     elif not quiet:
+                        if thinking_open:
+                            sys.stderr.write("\n")
+                            sys.stderr.flush()
+                            thinking_open = False
                         sys.stdout.write(delta)
                         sys.stdout.flush()
                     streamed_any = True
             elif event_type == "assistant_done":
                 final_text = str(event.get("content", ""))
+                if show_thinking:
+                    final_thinking = str(
+                        event.get("thinking", "") or "".join(thinking_parts)
+                    )
                 if stream and json_output and not quiet:
-                    _emit_stream_line(
-                        command, {"type": "assistant_done", "content": final_text})
+                    done_event: dict[str, Any] = {
+                        "type": "assistant_done",
+                        "content": final_text,
+                    }
+                    if final_thinking:
+                        done_event["thinking"] = final_thinking
+                    _emit_stream_line(command, done_event)
             elif event_type == "error":
                 error_message = str(event.get("message") or "Agent run failed")
                 if stream and json_output and not quiet:
@@ -155,7 +192,12 @@ def run_and_report(
 
     if error_message is not None:
         summary = build_summary(
-            agent, "", with_messages=with_messages, warnings=warnings, extra=extra
+            agent,
+            "",
+            with_messages=with_messages,
+            warnings=warnings,
+            extra=extra,
+            thinking="".join(thinking_parts) if show_thinking else "",
         )
         summary["error"] = error_message
         if not quiet:
@@ -169,7 +211,12 @@ def run_and_report(
         return EXIT_ERROR, summary
 
     summary = build_summary(
-        agent, final_text, with_messages=with_messages, warnings=warnings, extra=extra
+        agent,
+        final_text,
+        with_messages=with_messages,
+        warnings=warnings,
+        extra=extra,
+        thinking=final_thinking if show_thinking else "",
     )
 
     if quiet:
@@ -181,6 +228,17 @@ def run_and_report(
         else:
             emit(Result(command=command, data=summary), json_output=True)
         return EXIT_OK, summary
+
+    if show_thinking and final_thinking and not thinking_streamed:
+        sys.stderr.write(final_thinking)
+        if not final_thinking.endswith("\n"):
+            sys.stderr.write("\n")
+        if not stream:
+            sys.stderr.write("\n")
+        sys.stderr.flush()
+    elif thinking_open:
+        sys.stderr.write("\n")
+        sys.stderr.flush()
 
     if stream:
         if not streamed_any and final_text:

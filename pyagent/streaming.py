@@ -101,6 +101,8 @@ async def stream_agent_sse(
         run_generator: Any | None = None
         terminal_event: dict[str, Any] | None = None
         final_response = ""
+        final_thinking = ""
+        thinking_parts: list[str] = []
         try:
             run_generator = iter(agent.run(message))
             for raw_event in run_generator:
@@ -126,8 +128,14 @@ async def stream_agent_sse(
                         ),
                     }
                     continue
+                if event_type == "thinking_delta":
+                    thinking_parts.append(str(raw_event.get("delta", "")))
                 if event_type == "assistant_done":
                     final_response = str(raw_event.get("content", ""))
+                    final_thinking = str(
+                        raw_event.get("thinking", "")
+                        or "".join(thinking_parts)
+                    )
                     # Completion metadata (including log persistence) is only
                     # authoritative after the producer finishes cleanup.
                     terminal_event = {"type": "done"}
@@ -165,6 +173,8 @@ async def stream_agent_sse(
                 if terminal_event is not None and terminal_event["type"] == "done":
                     try:
                         terminal_event.update(completion_data(final_response))
+                        if final_thinking:
+                            terminal_event["thinking"] = final_thinking
                     except Exception as exc:
                         terminal_event = {
                             "type": "error", "code": "internal_error",

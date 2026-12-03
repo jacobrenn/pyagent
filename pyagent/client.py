@@ -37,6 +37,7 @@ class RunResponse:
         log_saved: True only after a completed run log was written and closed.
         warnings: Runtime restoration notices; empty for ordinary runs.
         response: Final assistant text produced by the agent run.
+        thinking: Reasoning text emitted by the model, when exposed and enabled.
         profile: Name of the model profile used by the server.
         provider: Provider backing the selected profile, such as ``ollama`` or
             an OpenAI-compatible backend.
@@ -59,6 +60,7 @@ class RunResponse:
     log_saved: bool = field(default=False, kw_only=True)
     warnings: list[str] = field(default_factory=list, kw_only=True)
     generation: dict[str, Any] = field(default_factory=dict, kw_only=True)
+    thinking: str = field(default="", kw_only=True)
 
 
 @dataclass(slots=True)
@@ -263,6 +265,7 @@ class PyAgentClient:
                 context_files=[str(item)
                                for item in data.get("context_files", [])],
                 generation=dict(data.get("generation") or {}),
+                thinking=str(data.get("thinking") or ""),
             )
         except KeyError as exc:
             raise PyAgentClientError(
@@ -502,6 +505,7 @@ class PyAgentClient:
                 agent=str(data["agent"]),
                 revision=int(data["revision"]),
                 generation=dict(data.get("generation") or {}),
+                thinking=str(data.get("thinking") or ""),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise PyAgentClientError(

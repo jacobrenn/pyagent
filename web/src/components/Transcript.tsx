@@ -79,6 +79,12 @@ export function Transcript({
                 })}
               </time>
             </header>
+            {entry.kind === "assistant" && entry.thinking ? (
+              <details class="thinking-block" open={isActive}>
+                <summary>Thinking</summary>
+                <div class="thinking-block__content">{entry.thinking}</div>
+              </details>
+            ) : null}
             {entry.kind === "assistant" ? (
               entry.content ? (
                 <Markdown content={entry.content} streaming={isActive} />

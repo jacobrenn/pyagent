@@ -38,6 +38,7 @@ from .mcp_config import (
 )
 from .skills import discover_skills
 from .profile_views import profile_to_dict
+from .model_profiles import normalize_thinking
 from .session_views import saved_run_summary
 from .tool_report import tools_report
 from .mcp_report import mcp_entry_dict, mcp_list_payload, mcp_status_map as _mcp_status_map
@@ -94,6 +95,7 @@ class ChatResponse(BaseModel):
     log_saved: bool = False
     warnings: list[str] = Field(default_factory=list)
     response: str
+    thinking: str = ""
     profile: str
     provider: str
     api_mode: str
@@ -221,6 +223,7 @@ class ProfileCreateRequest(StrictRequestModel):
     model: str = Field(..., min_length=1)
     base_url: str | None = None
     api_mode: str = "chat_completions"
+    thinking: str | None = None
     api_key: str | None = Field(default=None, repr=False)
     api_key_env: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
@@ -234,6 +237,7 @@ class ProfileUpdateRequest(StrictRequestModel):
     model: str | None = None
     base_url: str | None = None
     api_mode: str | None = None
+    thinking: str | None = None
     api_key: str | None = Field(default=None, repr=False)
     api_key_env: str | None = None
     headers: dict[str, str] | None = None
@@ -245,6 +249,7 @@ class ProfileResponse(BaseModel):
     name: str
     provider: str
     api_mode: str
+    thinking: str = "off"
     model: str
     base_url: str
     api_key_env: str | None = None
@@ -567,6 +572,7 @@ def create_profile(request: ProfileCreateRequest) -> ProfileResponse:
                 model=request.model,
                 base_url=base_url,
                 api_mode=request.api_mode,
+                thinking=normalize_thinking(request.thinking),
                 api_key=request.api_key,
                 api_key_env=request.api_key_env,
                 headers=request.headers,
@@ -672,12 +678,13 @@ def update_profile(
             "model": current.model,
             "base_url": current.base_url,
             "api_mode": current.api_mode,
+            "thinking": current.thinking,
             "api_key": current.api_key,
             "api_key_env": current.api_key_env,
             "headers": current.headers,
             "httpx_kwargs": current.httpx_kwargs,
         }
-        for field_name in ("provider", "model", "base_url", "api_mode"):
+        for field_name in ("provider", "model", "base_url", "api_mode", "thinking"):
             if field_name in changes and changes[field_name] is None:
                 raise HTTPException(
                     status_code=400,
@@ -918,12 +925,19 @@ def run(request: ChatRequest) -> ChatResponse:
         agent.load_extensions()
         run_id = prepare_run_id(agent, source="api")
         final_response = ""
+        final_thinking = ""
+        thinking_parts: list[str] = []
         for event in agent.run(request.message):
             if event.get("type") == "error":
                 message = str(event.get("message") or "Agent run failed")
                 raise HTTPException(status_code=502, detail=message)
+            if event.get("type") == "thinking_delta":
+                thinking_parts.append(str(event.get("delta", "")))
             if event.get("type") == "assistant_done":
                 final_response = event.get("content", "")
+                final_thinking = str(
+                    event.get("thinking", "") or "".join(thinking_parts)
+                )
                 break
         else:
             raise HTTPException(
@@ -935,7 +949,7 @@ def run(request: ChatRequest) -> ChatResponse:
         agent.close(reason="api_request_complete")
 
     return ChatResponse(
-        run_id=run_id, response=final_response,
+        run_id=run_id, response=final_response, thinking=final_thinking,
         **_agent_runtime_data(agent, extra),
         log_saved=getattr(agent, "log_saved", False) is True,
         messages=agent.messages,
@@ -1091,12 +1105,19 @@ def run_agent_definition(
     try:
         agent.load_extensions()
         run_id = prepare_run_id(agent, source="api")
+        final_thinking = ""
+        thinking_parts = []
         for event in agent.run(request.message):
             if event.get("type") == "error":
                 message = str(event.get("message") or "Agent run failed")
                 raise HTTPException(status_code=502, detail=message)
+            if event.get("type") == "thinking_delta":
+                thinking_parts.append(str(event.get("delta", "")))
             if event.get("type") == "assistant_done":
                 final_response = str(event.get("content", ""))
+                final_thinking = str(
+                    event.get("thinking", "") or "".join(thinking_parts)
+                )
                 break
         else:
             raise HTTPException(
@@ -1107,7 +1128,7 @@ def run_agent_definition(
         agent.close(reason="api_request_complete")
 
     return AgentDefinitionRunResponse(
-        run_id=run_id, response=final_response,
+        run_id=run_id, response=final_response, thinking=final_thinking,
         **_agent_runtime_data(agent, extra),
         log_saved=getattr(agent, "log_saved", False) is True,
         messages=agent.messages,

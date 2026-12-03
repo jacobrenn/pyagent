@@ -64,6 +64,7 @@ def profile_to_dict(profile: Any, default_profile: str) -> dict[str, Any]:
         "redacted_headers": sorted(redacted_headers),
         "httpx_kwargs": redact_profile_value(profile.httpx_kwargs),
         "generation": dict(getattr(profile, "generation", {}) or {}),
+        "thinking": getattr(profile, "thinking", "off"),
         "is_default": profile.name == default_profile,
     }
 

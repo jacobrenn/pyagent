@@ -14,6 +14,8 @@ from .generation import normalize_generation
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_API_MODE = "chat_completions"
+DEFAULT_THINKING = "off"
+THINKING_MODES = ("off", "auto", "low", "medium", "high")
 API_MODE_ALIASES = {
     "chat.completions": DEFAULT_API_MODE,
     "chat-completions": DEFAULT_API_MODE,
@@ -41,6 +43,7 @@ class ModelProfile:
     httpx_kwargs: dict[str, Any] = field(default_factory=dict)
     api_mode: str = DEFAULT_API_MODE
     generation: dict[str, Any] = field(default_factory=dict)
+    thinking: str = DEFAULT_THINKING
 
     def resolved_provider(self) -> str:
         return normalize_provider(self.provider)
@@ -105,6 +108,37 @@ def normalize_api_mode(api_mode: str) -> str:
     return normalized
 
 
+def normalize_thinking(value: Any) -> str:
+    """Normalize a profile/request thinking mode.
+
+    ``off`` leaves provider requests unchanged, ``auto`` enables the
+    provider's default reasoning behavior, and ``low``/``medium``/``high``
+    request an effort level where the backend supports one.
+    """
+    if value is None or value == "":
+        return DEFAULT_THINKING
+    if isinstance(value, bool):
+        return "auto" if value else DEFAULT_THINKING
+    normalized = str(value).strip().lower()
+    aliases = {
+        "on": "auto",
+        "true": "auto",
+        "yes": "auto",
+        "1": "auto",
+        "false": DEFAULT_THINKING,
+        "no": DEFAULT_THINKING,
+        "0": DEFAULT_THINKING,
+        "none": DEFAULT_THINKING,
+    }
+    normalized = aliases.get(normalized, normalized)
+    if normalized not in THINKING_MODES:
+        supported = ", ".join(THINKING_MODES)
+        raise ValueError(
+            f"Unsupported thinking mode '{value}'. Supported values: {supported}"
+        )
+    return normalized
+
+
 def default_base_url_for_provider(provider: str) -> str:
     normalized = normalize_provider(provider)
     return DEFAULT_OLLAMA_BASE_URL if normalized == "ollama" else DEFAULT_OPENAI_BASE_URL
@@ -141,6 +175,7 @@ def _profile_from_dict(name: str, data: dict[str, Any]) -> ModelProfile:
         data, "httpx_kwargs", "http_kwargs")
     generation = normalize_generation(
         data.get("generation"), source=f"Profile '{name}' generation")
+    thinking = normalize_thinking(data.get("thinking", DEFAULT_THINKING))
 
     return ModelProfile(
         name=name,
@@ -153,6 +188,7 @@ def _profile_from_dict(name: str, data: dict[str, Any]) -> ModelProfile:
         headers={str(key): str(value) for key, value in headers.items()},
         httpx_kwargs=dict(httpx_kwargs),
         generation=generation,
+        thinking=thinking,
     )
 
 
@@ -203,6 +239,8 @@ def _env_profile() -> ModelProfile:
         api_key=os.getenv("PYAGENT_API_KEY", "").strip() or None,
         api_key_env=os.getenv("PYAGENT_API_KEY_ENV", "").strip() or None,
         headers={},
+        thinking=normalize_thinking(
+            os.getenv("PYAGENT_THINKING", DEFAULT_THINKING)),
     )
 
 
@@ -270,6 +308,7 @@ def normalize_model_profile(profile: ModelProfile) -> ModelProfile:
         httpx_kwargs=dict(profile.httpx_kwargs),
         generation=normalize_generation(
             profile.generation, source=f"Profile '{profile.name}' generation"),
+        thinking=normalize_thinking(profile.thinking),
     )
 
 
@@ -331,6 +370,8 @@ def _profile_to_dict(profile: ModelProfile) -> dict[str, Any]:
         payload["httpx_kwargs"] = profile.httpx_kwargs
     if profile.generation:
         payload["generation"] = profile.generation
+    if profile.thinking and profile.thinking != DEFAULT_THINKING:
+        payload["thinking"] = profile.thinking
     return payload
 
 

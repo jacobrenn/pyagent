@@ -17,6 +17,72 @@ from .generation import (
 )
 
 
+def _object_field(value: Any, name: str) -> Any:
+    """Read a field from an SDK object, dict, or SDK extra-field mapping."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value.get(name)
+    result = getattr(value, name, None)
+    if result is not None:
+        return result
+    extra = getattr(value, "model_extra", None)
+    if isinstance(extra, dict):
+        return extra.get(name)
+    return None
+
+
+def _reasoning_text(value: Any) -> str:
+    """Extract text from the various provider reasoning payload shapes."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("text", "summary", "content", "reasoning"):
+            if key in value:
+                text = _reasoning_text(value[key])
+                if text:
+                    return text
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "".join(
+            part for item in value if (part := _reasoning_text(item))
+        )
+    for attr in ("text", "summary", "content", "reasoning"):
+        text = _reasoning_text(getattr(value, attr, None))
+        if text:
+            return text
+    return ""
+
+
+def _stream_reasoning(delta: Any) -> str:
+    for field_name in ("reasoning_content", "reasoning"):
+        text = _reasoning_text(_object_field(delta, field_name))
+        if text:
+            return text
+    return _reasoning_text(_object_field(delta, "reasoning_details"))
+
+
+def _apply_thinking_request(
+    payload: dict[str, Any],
+    profile: ModelProfile,
+    *,
+    api_mode: str,
+) -> None:
+    """Map the profile's thinking mode onto a provider request body."""
+    mode = getattr(profile, "thinking", "off")
+    if mode in (None, "", "off"):
+        return
+    if api_mode == "responses":
+        reasoning: dict[str, Any] = {"summary": "auto"}
+        if mode in {"low", "medium", "high"}:
+            reasoning["effort"] = mode
+        payload["reasoning"] = reasoning
+    elif api_mode == "chat_completions" and mode in {"low", "medium", "high"}:
+        payload["reasoning_effort"] = mode
+
+
 class BaseChatClient:
     def __init__(self, profile: ModelProfile, timeout: int = 300,
                  generation: ResolvedGeneration | None = None):
@@ -98,6 +164,9 @@ class OllamaClient(BaseChatClient):
         if tools:
             payload["tools"] = tools
         payload.update(self._generation_payload())
+        thinking = getattr(self.profile, "thinking", "off")
+        if thinking not in (None, "", "off"):
+            payload["think"] = True if thinking == "auto" else thinking
         return payload
 
     def list_models(self) -> dict[str, Any]:
@@ -147,6 +216,9 @@ class OllamaClient(BaseChatClient):
                         return
 
                     message = chunk.get("message", {})
+                    thinking = _reasoning_text(message.get("thinking"))
+                    if thinking:
+                        yield {"thinking": thinking}
                     content = message.get("content") or ""
                     if content:
                         yield {"content": content}
@@ -307,6 +379,8 @@ class OpenAICompatibleClient(BaseChatClient):
         if tools:
             payload["tools"] = tools
         payload.update(self._generation_payload())
+        _apply_thinking_request(
+            payload, self.profile, api_mode="chat_completions")
 
         tool_call_fragments: dict[int, dict[str, Any]] = {}
         try:
@@ -334,12 +408,24 @@ class OpenAICompatibleClient(BaseChatClient):
                         "completion_tokens": int(completion) if completion is not None else 0,
                         "total_tokens": int(total) if total is not None else int(prompt or 0) + int(completion or 0),
                     }
+                    reasoning_tokens = _object_field(
+                        _object_field(
+                            chunk_usage, "completion_tokens_details"),
+                        "reasoning_tokens",
+                    )
+                    if isinstance(reasoning_tokens, (int, float)):
+                        usage_payload["reasoning_tokens"] = int(
+                            reasoning_tokens)
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
                     continue
                 delta = getattr(choices[0], "delta", None)
                 if delta is None:
                     continue
+
+                reasoning = _stream_reasoning(delta)
+                if reasoning:
+                    yield {"thinking": reasoning}
 
                 content = _extract_openai_content(
                     getattr(delta, "content", None))
@@ -600,6 +686,7 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
         if prepared_tools:
             payload["tools"] = prepared_tools
         payload.update(self._generation_payload())
+        _apply_thinking_request(payload, self.profile, api_mode="responses")
 
         self._last_response_output = []
         self._last_response_tool_call_ids = set()
@@ -607,11 +694,22 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
         completed_output: list[Any] | None = None
         tool_call_fragments: dict[int, dict[str, Any]] = {}
         usage_payload: dict[str, int] | None = None
+        saw_thinking = False
 
         try:
             stream = self._get_client().responses.create(**payload)
             for event in stream:
                 event_type = getattr(event, "type", "")
+
+                if event_type in {
+                    "response.reasoning_summary_text.delta",
+                    "response.reasoning_text.delta",
+                }:
+                    delta = getattr(event, "delta", None)
+                    if isinstance(delta, str) and delta:
+                        saw_thinking = True
+                        yield {"thinking": delta}
+                    continue
 
                 if event_type in {"response.output_text.delta", "response.refusal.delta"}:
                     delta = getattr(event, "delta", None)
@@ -691,6 +789,14 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
                             if total_tokens is not None
                             else int(input_tokens or 0) + int(output_tokens or 0),
                         }
+                        reasoning_tokens = _object_field(
+                            _object_field(
+                                usage, "output_tokens_details"),
+                            "reasoning_tokens",
+                        )
+                        if isinstance(reasoning_tokens, (int, float)):
+                            usage_payload["reasoning_tokens"] = int(
+                                reasoning_tokens)
                     continue
 
                 if event_type == "error":
@@ -714,6 +820,12 @@ class OpenAIResponsesClient(OpenAICompatibleClient):
                 final_output = [output_items[index]
                                 for index in sorted(output_items)]
             self._remember_response_output(final_output)
+
+            if not saw_thinking:
+                fallback_thinking = _reasoning_from_response_output(
+                    final_output)
+                if fallback_thinking:
+                    yield {"thinking": fallback_thinking}
 
             calls_from_output = _tool_calls_from_response_output(final_output)
             tool_calls = calls_from_output or [
@@ -828,6 +940,21 @@ def _tool_call_signatures(
             _stringify_function_arguments(function.get("arguments", "{}")),
         )
     return signatures
+
+
+def _reasoning_from_response_output(output: list[Any]) -> str:
+    parts: list[str] = []
+    for raw_item in output:
+        item = _response_item_to_dict(raw_item)
+        if not item or item.get("type") != "reasoning":
+            continue
+        # Prefer full reasoning content when a provider supplies it, then
+        # fall back to the summary. Avoid duplicating equivalent payloads.
+        text = _reasoning_text(item.get("content")) or _reasoning_text(
+            item.get("summary"))
+        if text:
+            parts.append(text)
+    return "".join(parts)
 
 
 def _text_from_response_output(output: list[Any]) -> str:

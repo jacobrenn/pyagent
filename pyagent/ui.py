@@ -19,7 +19,11 @@ from textual.widgets import Footer, Header, Label, Markdown, RichLog, Static, Te
 from .agent import Agent
 from .commands import COMMAND_REGISTRY
 from .external_tools import find_tool_script, move_tool_script
-from .model_profiles import ModelProfile, default_base_url_for_provider
+from .model_profiles import (
+    ModelProfile,
+    default_base_url_for_provider,
+    normalize_thinking,
+)
 from .project_context import (
     GLOBAL_SCOPE,
     PROJECT_SCOPE,
@@ -57,9 +61,13 @@ class ChatMessage(Vertical):
         super().__init__()
         self.role = role
         self.content = content
+        self.thinking = ""
+        self.thinking_visible = True
         self.finalized = finalized
         self.render_mode = render_mode
         self._label = Label(self._label_text(), classes=f"role-label {role}")
+        self._thinking_widget = Label(
+            "", markup=False, classes="thinking-content")
         self._stream_widget = Label(
             content, markup=False, classes="stream-content")
         self._markdown_widget = Markdown(content, classes="markdown-content")
@@ -85,6 +93,7 @@ class ChatMessage(Vertical):
 
     def compose(self) -> ComposeResult:
         yield self._label
+        yield self._thinking_widget
         yield self._stream_widget
         yield self._markdown_widget
         yield self._plain_text_widget
@@ -97,6 +106,11 @@ class ChatMessage(Vertical):
         use_plain_text = (
             self.finalized and use_markdown and self._has_long_code_block_line()
         )
+        self._thinking_widget.display = (
+            self.thinking_visible and bool(self.thinking)
+        )
+        if self.thinking:
+            self._thinking_widget.update(f"Thinking:\n{self.thinking}")
         self._stream_widget.display = (
             (not self.finalized) or not use_markdown
         ) and not use_plain_text
@@ -114,6 +128,14 @@ class ChatMessage(Vertical):
     def append_stream(self, chunk: str) -> None:
         self.content += chunk
         self.finalized = False
+        self._sync_mode()
+
+    def append_thinking(self, chunk: str) -> None:
+        self.thinking += chunk
+        self._sync_mode()
+
+    def set_thinking_visible(self, visible: bool) -> None:
+        self.thinking_visible = visible
         self._sync_mode()
 
     def set_content(self, content: str, finalized: bool = False) -> None:
@@ -163,6 +185,7 @@ class PyAgentApp(App):
                 "Previous prompt", priority=True),
         Binding("ctrl+n", "history_next", "Next prompt", priority=True),
         Binding("ctrl+l", "clear_chat", "Clear chat"),
+        Binding("ctrl+t", "toggle_thinking", "Toggle thinking"),
         Binding("ctrl+d", "toggle_debug", "Toggle debug"),
         Binding("ctrl+c", "quit", "Quit"),
     ]
@@ -263,6 +286,17 @@ class PyAgentApp(App):
         height: auto;
         overflow-x: hidden;
     }
+
+    .thinking-content {
+        width: 1fr;
+        height: auto;
+        overflow-x: hidden;
+        color: #8b98a8;
+        text-style: italic;
+        border-left: tall #3d4f6b;
+        padding-left: 1;
+        margin-bottom: 1;
+    }
     """
 
     def __init__(
@@ -322,6 +356,7 @@ class PyAgentApp(App):
         self._initial_status_note = self._extensions_summary_note()
         self.is_processing = False
         self.debug_visible = False
+        self.show_thinking = True
         self.logging_enabled = self.agent.logging_enabled
         self.agent.run_source = "tui"
         self.chat_auto_follow = True
@@ -565,6 +600,7 @@ class PyAgentApp(App):
             f" • API: {profile.resolved_api_mode()} • Model: {profile.model}"
             f" • Tools: {'on' if self.agent.config.tools_enabled else 'off'}"
             f" • Context: {context_count}"
+            f" • Thinking: {'shown' if self.show_thinking else 'hidden'}"
             f" • Debug: {'on' if self.debug_visible else 'off'}"
             f" • Log: {logging_status}"
         )
@@ -631,6 +667,7 @@ class PyAgentApp(App):
             "- `Enter` — send the current prompt\n"
             "- `Shift+Enter` — insert a newline\n"
             "- `Ctrl+P` / `Ctrl+N` — move through prompt history\n"
+            "- `Ctrl+T` — show or hide model thinking blocks\n"
             "- `↑` / `↓` / `PgUp` / `PgDn` / `Home` / `End` — scroll the chat transcript\n"
             "\n"
             "Session\n"
@@ -681,8 +718,10 @@ class PyAgentApp(App):
             "- `/extension load <name>` / `/extension unload <name>` — load, or unload (and disable for next session), one extension\n"
             "- `/extension enable <name>` / `/extension disable <name>` — move an extension in or out of `extensions/disabled/`\n"
             "- `/extension remove <name>` — permanently delete an extension from disk\n"
-            "- `/debug on|off` — show or hide the debug pane"
+            "- `/thinking on|off` — show or hide model thinking blocks (also `Ctrl+T`)\n"
+            "- `/debug on|off` — show or hide the debug pane\n"
             "- `/logging on|off` — enable or disable per-run logging (default: `PYAGENT_LOGGING`)"
+
         )
         definition = getattr(self, "agent_definition", None)
         if definition is not None:
@@ -848,6 +887,7 @@ class PyAgentApp(App):
             "/extension",
             "/extensions",
             "/debug",
+            "/thinking",
             "/logging",
             "/log",
         ]
@@ -903,7 +943,7 @@ class PyAgentApp(App):
         if not args:
             return (
                 {},
-                "Usage: `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>]`",
+                "Usage: `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [thinking=off|auto|low|medium|high] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>]`",
             )
 
         name = args[0].strip()
@@ -1281,6 +1321,7 @@ class PyAgentApp(App):
                     f"- Name: `{profile.name}`\n"
                     f"- Provider: `{profile.provider}`\n"
                     f"- API mode: `{profile.resolved_api_mode()}`\n"
+                    f"- Thinking: `{profile.thinking}`\n"
                     f"- Model: `{profile.model}`\n"
                     f"- Base URL: `{profile.base_url}`\n"
                     f"- API key env: `{profile.api_key_env or '<none>'}`"
@@ -1312,6 +1353,7 @@ class PyAgentApp(App):
                         base_url=base_url,
                         api_mode=str(options.get(
                             "api_mode", "chat_completions")),
+                        thinking=normalize_thinking(options.get("thinking", "off")),
                         api_key=str(options.get("api_key", "")
                                     ).strip() or None,
                         api_key_env=str(options.get(
@@ -1331,6 +1373,7 @@ class PyAgentApp(App):
                     f"Saved profile `{profile.name}`.",
                     f"Provider: `{profile.provider}`",
                     f"API mode: `{profile.resolved_api_mode()}`",
+                    f"Thinking: `{profile.thinking}`",
                     f"Model: `{profile.model}`",
                     f"Base URL: `{profile.base_url}`",
                     f"Profile file: `{self.agent.profile_store.path}`",
@@ -1516,6 +1559,22 @@ class PyAgentApp(App):
             self._set_status(self._ready_status())
             return True
 
+        if command == "/thinking":
+            if not args:
+                self._add_system_note(
+                    f"Thinking blocks are currently `{'on' if self.show_thinking else 'off'}`."
+                )
+                return True
+            arg = args[0].lower()
+            if arg in {"on", "off"}:
+                self._set_thinking_visible(arg == "on")
+                self._add_system_note(
+                    f"Thinking blocks {'shown' if self.show_thinking else 'hidden'}."
+                )
+                return True
+            self._add_system_note("Usage: `/thinking on` or `/thinking off`")
+            return True
+
         if command == "/debug":
             if not args:
                 self._add_system_note(
@@ -1607,6 +1666,7 @@ class PyAgentApp(App):
         message = ChatMessage(
             role, content, finalized=finalized, render_mode=render_mode
         )
+        message.thinking_visible = self.show_thinking
         message.add_class(f"{role}-message")
         self._chat_container().mount(message)
         self._schedule_chat_scroll_end(force=should_autoscroll)
@@ -1654,6 +1714,18 @@ class PyAgentApp(App):
         state = "shown" if self.debug_visible else "hidden"
         self._log_debug(f"Debug pane {state}.")
         self.notify(f"Debug pane {state}.")
+
+    def _set_thinking_visible(self, visible: bool) -> None:
+        self.show_thinking = visible
+        for message in self.query(ChatMessage):
+            message.set_thinking_visible(visible)
+        self._set_status(self._ready_status())
+
+    async def action_toggle_thinking(self) -> None:
+        self._set_thinking_visible(not self.show_thinking)
+        state = "shown" if self.show_thinking else "hidden"
+        self._log_debug(f"Thinking blocks {state}.")
+        self.notify(f"Thinking blocks {state}.")
 
     async def action_history_previous(self) -> None:
         if self.is_processing or not self.input_history:
@@ -1714,6 +1786,7 @@ class PyAgentApp(App):
 
     async def process_message(self, user_input: str) -> None:
         buffer: list[str] = []
+        thinking_buffer: list[str] = []
         loop = asyncio.get_running_loop()
         last_flush = loop.time()
         self.agent.run_metadata["skills"] = list(self.loaded_user_skills)
@@ -1733,8 +1806,20 @@ class PyAgentApp(App):
                     "assistant", "", finalized=False)
             return assistant_message
 
+        def flush_thinking() -> None:
+            nonlocal last_flush
+            if not thinking_buffer:
+                return
+            should_autoscroll = self.chat_auto_follow or self._is_chat_near_bottom()
+            ensure_assistant_message().append_thinking(
+                "".join(thinking_buffer))
+            thinking_buffer.clear()
+            last_flush = loop.time()
+            self._schedule_chat_scroll_end(force=should_autoscroll)
+
         def flush_buffer() -> None:
             nonlocal last_flush
+            flush_thinking()
             if not buffer:
                 return
             should_autoscroll = self.chat_auto_follow or self._is_chat_near_bottom()
@@ -1787,6 +1872,18 @@ class PyAgentApp(App):
 
                 if event_type == "assistant_start":
                     self._log_debug("assistant_start")
+                    continue
+
+                if event_type == "thinking_delta":
+                    flush_buffer()
+                    delta = event.get("delta", "")
+                    thinking_buffer.append(delta)
+                    now = loop.time()
+                    if (
+                        now - last_flush >= self.agent.config.stream_batch_interval
+                        or "\n" in delta
+                    ):
+                        flush_thinking()
                     continue
 
                 if event_type == "content_delta":

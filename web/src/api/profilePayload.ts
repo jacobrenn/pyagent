@@ -4,6 +4,7 @@ export interface ProfileDraft {
   name: string;
   provider: string;
   apiMode: string;
+  thinking: string;
   model: string;
   baseUrl: string;
   apiKey: string;
@@ -25,6 +26,7 @@ export function buildProfileCreatePayload(
     name: draft.name.trim(),
     provider: draft.provider,
     api_mode: draft.apiMode,
+    thinking: draft.thinking,
     model: draft.model.trim(),
     ...(draft.baseUrl.trim() ? { base_url: draft.baseUrl.trim() } : {}),
     ...(draft.apiKey.trim() ? { api_key: draft.apiKey.trim() } : {}),
@@ -45,6 +47,7 @@ export function buildProfileUpdatePayload(
   const payload: Record<string, unknown> = {
     provider: draft.provider,
     api_mode: draft.apiMode,
+    thinking: draft.thinking,
     model: draft.model.trim(),
     base_url: draft.baseUrl.trim(),
   };

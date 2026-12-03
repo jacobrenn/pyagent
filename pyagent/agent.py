@@ -700,7 +700,12 @@ class Agent:
         except (TypeError, ValueError):
             return
         normalized: dict[str, int] = {}
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        for key in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "reasoning_tokens",
+        ):
             value = usage.get(key)
             if isinstance(value, (int, float)):
                 normalized[key] = int(value)
@@ -1028,6 +1033,7 @@ class Agent:
         yield {"type": "assistant_start"}
         recent_tool_results: list[dict[str, Any]] = []
         iteration_tool_results: list[dict[str, Any]] = []
+        run_thinking_parts: list[str] = []
 
         try:
             iteration = 0
@@ -1091,6 +1097,16 @@ class Agent:
                         yield {"type": "error", "message": error_message}
                         return
 
+                    thinking = chunk.get("thinking") or ""
+                    if thinking:
+                        thinking = str(thinking)
+                        run_thinking_parts.append(thinking)
+                        yield {
+                            "type": "thinking_delta",
+                            "delta": thinking,
+                            "iteration": iteration,
+                        }
+
                     content = chunk.get("content") or ""
                     if content:
                         full_response_parts.append(content)
@@ -1153,10 +1169,13 @@ class Agent:
                         },
                         ctx,
                     )
-                    yield {
+                    done_event: dict[str, Any] = {
                         "type": "assistant_done",
                         "content": assistant_message["content"],
                     }
+                    if run_thinking_parts:
+                        done_event["thinking"] = "".join(run_thinking_parts)
+                    yield done_event
                     return
 
                 self._record_run_message(assistant_message)

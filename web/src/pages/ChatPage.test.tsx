@@ -18,8 +18,15 @@ vi.mock("../state/conversations", () => ({
   listConversations: vi.fn(), saveConversation: vi.fn(), deleteConversation: vi.fn(),
 }));
 vi.mock("../components/Transcript", () => ({
-  Transcript: ({ entries }: { entries: { id: string; content: string }[] }) =>
-    <div data-testid="transcript">{entries.map((item) => <p key={item.id}>{item.content}</p>)}</div>,
+  Transcript: ({ entries }: { entries: { id: string; content: string; thinking?: string }[] }) =>
+    <div data-testid="transcript">
+      {entries.map((item) => (
+        <div key={item.id}>
+          <p>{item.content}</p>
+          {item.thinking ? <span class="thinking-test">{item.thinking}</span> : null}
+        </div>
+      ))}
+    </div>,
 }));
 
 const sourceId = "11111111-1111-4111-8111-111111111111";
@@ -276,6 +283,31 @@ describe("browser checkpoint resumption", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("PYAGENT_SESSION_API");
     expect(container.querySelectorAll(".conversation-item")).toHaveLength(1);
     expect(api.streamRun).not.toHaveBeenCalled();
+  });
+
+  it("streams reasoning into the assistant entry separately from the answer", async () => {
+    vi.mocked(api.streamRun).mockImplementationOnce(async (_payload, onEvent) => {
+      onEvent({ type: "start", run_id: childId });
+      onEvent({ type: "thinking_delta", delta: "Consider " });
+      onEvent({ type: "thinking_delta", delta: "this." });
+      onEvent({ type: "content_delta", delta: "Answer" });
+      onEvent({ type: "done", run_id: childId, log_saved: true, response: "Answer",
+        thinking: "Consider this.", messages: [
+          { role: "user", content: "hello" },
+          { role: "assistant", content: "Answer" },
+        ] });
+    });
+    await mount();
+    await submit("hello");
+    await flushSaves();
+
+    const transcript = container.querySelector('[data-testid="transcript"]')!;
+    expect(transcript.textContent).toContain("Consider this.");
+    expect(transcript.textContent).toContain("Answer");
+    const saved = vi.mocked(saveConversation).mock.calls.at(-1)![0];
+    const assistant = saved.entries.find((item) => item.kind === "assistant");
+    expect(assistant?.thinking).toBe("Consider this.");
+    expect(assistant?.content).toBe("Answer");
   });
 
   it("sends per-conversation generation overrides with ad hoc runs", async () => {

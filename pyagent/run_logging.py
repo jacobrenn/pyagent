@@ -39,6 +39,7 @@ def runtime_metadata(agent: Any) -> dict[str, Any]:
         "profile": profile.name,
         "provider": profile.provider,
         "api_mode": profile.resolved_api_mode(),
+        "thinking": getattr(profile, "thinking", "off"),
         "model": agent.model_override or profile.model,
         "base_url": safe_endpoint(profile.base_url),
         "workspace": str(agent.workspace),
@@ -69,6 +70,7 @@ class RunLog:
         self.response = ""
         self.error: str | None = None
         self.partial: list[str] = []
+        self.thinking: list[str] = []
         self._warn: Callable[[str], None] = agent._logging_warning
         if agent.logging_enabled:
             try:
@@ -110,9 +112,17 @@ class RunLog:
             # Preserve partial output on failure without writing a line per token.
             if self.logger is not None:
                 self.partial.append(str(event.get("delta", "")))
+        elif kind == "thinking_delta":
+            # Reasoning is kept out of model-visible messages; retain it only
+            # in the run log so checkpoints/resume stay provider-neutral.
+            if self.logger is not None:
+                self.thinking.append(str(event.get("delta", "")))
         elif kind == "assistant_done":
             self.outcome = "completed"
             self.response = str(event.get("content", ""))
+            final_thinking = event.get("thinking")
+            if final_thinking:
+                self.thinking = [str(final_thinking)]
             self.partial.clear()
         elif kind == "error":
             self.outcome = "failed"
@@ -128,11 +138,16 @@ class RunLog:
         try:
             if self.partial:
                 self.record("partial_output", content="".join(self.partial))
-            self.record(
-                "run_end", outcome=self.outcome, response=self.response,
-                error=self.error, messages=agent.messages,
-                started=self.started,
-            )
+            run_end: dict[str, Any] = {
+                "outcome": self.outcome,
+                "response": self.response,
+                "error": self.error,
+                "messages": agent.messages,
+                "started": self.started,
+            }
+            if self.thinking:
+                run_end["thinking"] = "".join(self.thinking)
+            self.record("run_end", **run_end)
         finally:
             if self.logger is not None:
                 self.logger.close()

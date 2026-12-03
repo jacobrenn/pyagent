@@ -195,6 +195,33 @@ Both modes support streaming text and PyAgent function tools. The Responses adap
 
 Use `responses` only with an endpoint that implements the Responses API. OpenAI supports it, while support in vLLM and other OpenAI-compatible servers depends on the server and version. There is intentionally no automatic fallback to Chat Completions when a Responses request fails.
 
+### Thinking / reasoning
+
+Profiles can request reasoning with the `thinking` field:
+
+- `off` (default) — send no reasoning-specific request parameters.
+- `auto` — enable the provider's default reasoning behavior where PyAgent can do so without an effort value.
+- `low`, `medium`, `high` — request an effort level on backends that support one.
+
+The mapping is provider-specific:
+
+| Mode | Native Ollama | Chat Completions | Responses |
+| --- | --- | --- | --- |
+| `auto` | `think: true` | no extra parameter | `reasoning: {"summary": "auto"}` |
+| `low` / `medium` / `high` | `think: "<level>"` | `reasoning_effort: "<level>"` | `reasoning: {"summary": "auto", "effort": "<level>"}` |
+
+Ollama's level values require a model that supports them. OpenAI-compatible servers differ: many accept `reasoning_effort`, while others ignore it or use provider-specific controls through `generation.extra`. PyAgent reads common streamed reasoning fields (`message.thinking` for Ollama, `delta.reasoning_content` / `delta.reasoning` for Chat Completions, and reasoning summary/text events for Responses).
+
+Reasoning is **display data, not conversation content**. It is streamed separately from answer text, is not appended to model-visible history, and is not replayed on later turns. OpenAI generally exposes reasoning summaries rather than hidden chain-of-thought; Ollama and DeepSeek/vLLM-style endpoints may expose their native reasoning text. Support depends on the model and server.
+
+Display surfaces:
+
+- TUI: thinking blocks are shown by default; toggle them with `Ctrl+T` or `/thinking on|off`.
+- CLI: pass `--show-thinking`; human-readable reasoning goes to stderr so stdout remains the final answer. JSON output adds `thinking` to the final result and `thinking_delta` events when streaming.
+- Web UI: reasoning appears in a collapsible Thinking block above the answer.
+- API: non-streaming responses include `thinking`; SSE streams emit `thinking_delta` and include `thinking` on the terminal `done` event.
+- Run logs: `run_end.thinking` records reasoning separately from the resumable `messages` history.
+
 ### API keys
 
 Profiles can specify either:
@@ -252,6 +279,7 @@ pyagent profiles remove my-model   # the default profile cannot be removed
 Options for `profiles create`:
 - `--base-url` / `--base_url` — endpoint base URL; defaults to the provider's standard URL
 - `--api-mode` / `--api_mode` — `chat_completions` (default) or `responses`
+- `--thinking` — `off` (default), `auto`, `low`, `medium`, or `high` (see "Thinking / reasoning")
 - `--api-key-env` / `--api_key_env` — environment variable containing the API key
 - `--generation` — JSON object of generation defaults, e.g. `'{"temperature": 0.2}'` (see "Generation parameters")
 
@@ -266,6 +294,7 @@ If the profile file does not exist, PyAgent creates an implicit `default` profil
 - `PYAGENT_MODEL`
 - `PYAGENT_BASE_URL`
 - `PYAGENT_API_MODE` (`chat_completions` or `responses`)
+- `PYAGENT_THINKING` (`off`, `auto`, `low`, `medium`, or `high`)
 - `PYAGENT_API_KEY`
 - `PYAGENT_API_KEY_ENV`
 
@@ -554,6 +583,13 @@ pyagent --profile openai-gpt4 --model gpt-4.1-mini --prompt "Review the current 
 
 Single-shot mode loads layered instruction context just like the TUI.
 
+To include model reasoning in the output, pass `--show-thinking`. In human mode, reasoning is written to stderr and the answer remains on stdout; with `--json`, the final result includes a `thinking` field. Combine it with `--stream` to see reasoning as it arrives (or `thinking_delta` events in NDJSON mode):
+
+```bash
+pyagent --profile local-qwen --prompt "Explain this project" --show-thinking
+pyagent --profile local-qwen --prompt "Explain this project" --stream --show-thinking --json
+```
+
 You can also eager-load specific skills into the startup system prompt with `--skills`. Pass comma-separated scoped skill IDs (`user:<name>` or `project:<name>`). Bare names are accepted and prefer project skills over user skills of the same name:
 
 ```bash
@@ -702,6 +738,7 @@ Example response:
 ```json
 {
   "response": "...",
+  "thinking": "",
   "profile": "local-qwen",
   "provider": "ollama",
   "api_mode": "chat_completions",
@@ -742,11 +779,12 @@ Each JSON event includes `schema_version`, `run_id`, a monotonically increasing 
 
 - `start` — selected profile/provider/API mode/model and loaded context; stored-agent streams also include `agent` and `revision`
 - `assistant_start` — assistant processing has started
+- `thinking_delta` — incremental reasoning text in `delta` (when the profile enables thinking and the provider exposes it)
 - `content_delta` — incremental response text in `delta`
 - `tool_call` — tool name, arguments, and `tool_call_id`
 - `tool_result` — result, `tool_call_id`, and `is_error`
 - `debug` — internal agent diagnostics, only with `?include_debug=true`
-- `done` — successful terminal event containing the final `response`, updated `messages`, and run metadata
+- `done` — successful terminal event containing the final `response`, accumulated `thinking`, updated `messages`, and run metadata
 - `error` — unsuccessful terminal event containing `code` and `message`
 
 Idle connections receive SSE heartbeat comments. Request/configuration failures discovered before streaming starts retain normal HTTP error statuses. After SSE headers are sent, model and agent failures are represented by a terminal `error` event while the HTTP status remains `200`. Exactly one `done` or `error` event terminates a normally connected stream.
@@ -778,7 +816,7 @@ curl -X POST http://127.0.0.1:8000/profiles \
   }'
 ```
 
-`name`, `provider`, and `model` are required. `base_url` defaults from the provider and `api_mode` defaults to `chat_completions`. Creation returns `409` if the name already exists. Profiles may contain either `api_key` or `api_key_env`, but environment-variable references are recommended. A profile may also carry an optional `generation` object (sampling parameters); see "Generation parameters".
+`name`, `provider`, and `model` are required. `base_url` defaults from the provider, `api_mode` defaults to `chat_completions`, and `thinking` defaults to `off`. Creation returns `409` if the name already exists. Profiles may contain either `api_key` or `api_key_env`, but environment-variable references are recommended. A profile may also carry an optional `generation` object (sampling parameters); see "Generation parameters".
 
 Updates have partial-update semantics: omitted fields are preserved, `api_key: null` and `api_key_env: null` clear those credential settings, and empty `headers` or `httpx_kwargs` objects clear those complete mappings. The `generation` field merges per key instead of replacing wholesale: `{"seed": null}` deletes one key, `{"extra": {}}` clears only the `extra` sub-object, and `{}` or `null` clears the whole stored `generation` object.
 
@@ -933,6 +971,7 @@ result = client.run(
 )
 
 print(result.response)
+print(result.thinking)  # reasoning text, when enabled and exposed
 print(result.profile, result.provider, result.api_mode, result.model)
 print(result.context_files)
 
@@ -940,7 +979,9 @@ for event in client.stream_run(
     "Summarize README.md",
     profile="local-qwen",
 ):
-    if event["type"] == "content_delta":
+    if event["type"] == "thinking_delta":
+        print(event["delta"], end="", flush=True)
+    elif event["type"] == "content_delta":
         print(event["delta"], end="", flush=True)
     elif event["type"] == "error":
         raise RuntimeError(event["message"])
@@ -1046,10 +1087,11 @@ pyagent agents validate reviewer --json | jq -e '.data.valid' >/dev/null \
 
 Single-shot runs also support `--stream`. In human mode, assistant tokens are
 printed as they arrive. With `--json --stream`, the command prints newline-delimited
-JSON events (`content_delta`, `assistant_done`, `tool_call`, `tool_result`,
-`compaction`, and a terminal `done` event carrying the same summary object a
-non-streaming `--json` run would print). On failure the stream ends with an
-`error` event followed by a terminal `{"ok": false, ...}` envelope:
+JSON events (`thinking_delta` when `--show-thinking` is set, `content_delta`,
+`assistant_done`, `tool_call`, `tool_result`, `compaction`, and a terminal
+`done` event carrying the same summary object a non-streaming `--json` run
+would print). On failure the stream ends with an `error` event followed by a
+terminal `{"ok": false, ...}` envelope:
 
 ```bash
 pyagent --profile my-model --prompt "Summarize README.md" --stream --json \
@@ -1057,7 +1099,7 @@ pyagent --profile my-model --prompt "Summarize README.md" --stream --json \
 ```
 
 Add `--with-messages` to include the full message history in the final
-summary payload.
+summary payload. Reasoning is never added to that history.
 
 ## Instructions, skills, and project context
 
@@ -1509,7 +1551,7 @@ Recommended user directory layout:
 - `/reload_profiles` — reload profiles from disk
 - `/profile` — show the active profile
 - `/profile <name>` — switch to a saved profile
-- `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>] [generation.<key>=<value> ...]` — create or update a profile from the TUI (e.g. `generation.temperature=0.2`, `generation.extra.min_p=0.05`)
+- `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [thinking=off|auto|low|medium|high] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>] [generation.<key>=<value> ...]` — create or update a profile from the TUI (e.g. `thinking=high`, `generation.temperature=0.2`, `generation.extra.min_p=0.05`)
 - `/generation` — show effective generation parameters, their sources, and any warnings
 - `/generation set <key> <value>` — set a session-only generation override (e.g. `/generation set temperature 0.2`, `/generation set extra.min_p 0.05`)
 - `/generation unset <key>` / `/generation clear` — remove one or all session overrides
@@ -1540,6 +1582,8 @@ Recommended user directory layout:
 - `/logging on|off` — enable or disable logging for subsequent prompts; one file per run under `~/.pyagent/logs/`
 - `/debug` — show whether the debug pane is currently on or off
 - `/debug on|off` — show or hide the debug pane
+- `/thinking` — show whether thinking blocks are currently shown or hidden
+- `/thinking on|off` — show or hide model thinking blocks (also `Ctrl+T`)
 
 Changing tool mode at runtime resets the current conversation so the updated system prompt is applied cleanly.
 
@@ -1566,6 +1610,7 @@ Create or update profiles with `/profile add`. Quote values containing spaces.
 - `PgUp` / `PgDn` — page through the chat transcript
 - `Home` / `End` — jump to the top or bottom of the chat transcript
 - `Ctrl+L` — clear the conversation
+- `Ctrl+T` — show or hide model thinking blocks
 - `Ctrl+D` — toggle the debug pane
 - `Ctrl+C` — quit the app
 
@@ -1610,7 +1655,7 @@ Principal record types:
 - `compaction`: a context-compaction pass — tool outputs pruned (count/bytes), estimated tokens before/after, whether a summary was produced and how many messages it replaced, any backstop drops, or a summarizer failure.
 - `tool_call` / `tool_result`: agent execution events; extension bus events also record hooks and their results.
 - `error` / `partial_output`: failures and available partial streamed text. Raw provider debug chunks and individual tokens are not routinely written as separate records.
-- `run_end`: final canonical history, final response, outcome (`completed`, `failed`, or `cancelled`), error if any, and whether execution started. Its record timestamp is the completion time.
+- `run_end`: final canonical history, final response, outcome (`completed`, `failed`, or `cancelled`), error if any, and whether execution started. Its record timestamp is the completion time. When the provider exposed reasoning, `run_end.thinking` records it separately from `messages`, so resume never replays it as model-visible history.
 
 Repeated runs on the same in-memory agent record the known previous run as `parent_run_id`; `/clear`, reset, and explicit history replacement clear that relationship. Separate API requests do not infer ancestry from matching prompts or timestamps. A parent ID may refer to an unlogged run. CLI/API runs use sources `cli`/`api`; TUI runs use `tui`, and direct Python `Agent` usage defaults to `python`.
 
@@ -1803,6 +1848,7 @@ Used when no profile file exists:
 - `PYAGENT_MODEL`
 - `PYAGENT_BASE_URL`
 - `PYAGENT_API_MODE` — `chat_completions` (default) or `responses`
+- `PYAGENT_THINKING` — `off` (default), `auto`, `low`, `medium`, or `high`
 - `PYAGENT_API_KEY`
 - `PYAGENT_API_KEY_ENV`
 
@@ -1812,6 +1858,7 @@ Used when no profile file exists:
 - `base_url` — endpoint base URL
 - `model` — model name
 - `api_mode` — OpenAI API mode: `chat_completions` (default) or `responses`; only `chat_completions` is valid for native Ollama profiles
+- `thinking` — `off` (default), `auto`, `low`, `medium`, or `high`; see "Thinking / reasoning"
 - `api_key` — inline API key, if needed
 - `api_key_env` — environment variable containing the API key
 - `headers` — optional object of extra HTTP headers

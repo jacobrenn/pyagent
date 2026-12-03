@@ -688,6 +688,52 @@ class ApiTests(unittest.TestCase):
         mock_agent.load_extensions.assert_called_once_with()
         mock_agent.close.assert_called_once_with(reason="api_request_complete")
 
+    def test_run_stream_forwards_thinking_and_terminal_summary(self) -> None:
+        from pyagent.api import create_app
+
+        mock_agent = mock.Mock()
+        mock_agent.run.return_value = [
+            {"type": "thinking_delta", "delta": "Check "},
+            {"type": "thinking_delta", "delta": "first."},
+            {"type": "content_delta", "delta": "Done."},
+            {
+                "type": "assistant_done",
+                "content": "Done.",
+                "thinking": "Check first.",
+            },
+        ]
+        mock_agent.current_profile.return_value = SimpleNamespace(
+            name="p1",
+            provider="ollama",
+            model="m1",
+            resolved_api_mode=lambda: "chat_completions",
+        )
+        mock_agent.messages = [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Done."},
+        ]
+        mock_agent.project_context_files = []
+        mock_agent.log_saved = False
+
+        client = TestClient(create_app())
+        with mock.patch(
+            "pyagent.main.build_agent_for_request", return_value=mock_agent
+        ):
+            response = client.post(
+                "/run/stream",
+                json={"message": "Hi", "profile": "p1", "model": "m1"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        events = _decode_sse_events(response.text)
+        self.assertEqual(
+            [event["type"] for event in events],
+            ["start", "thinking_delta", "thinking_delta", "content_delta", "done"],
+        )
+        self.assertEqual(events[1]["delta"], "Check ")
+        self.assertEqual(events[-1]["response"], "Done.")
+        self.assertEqual(events[-1]["thinking"], "Check first.")
+
     def test_run_endpoint_returns_agent_response_payload(self) -> None:
         from pyagent.api import create_app
 
@@ -730,6 +776,7 @@ class ApiTests(unittest.TestCase):
                 "log_saved": False,
                 "warnings": [],
                 "response": "Hello World!",
+                "thinking": "",
                 "profile": "p1",
                 "provider": "ollama",
                 "api_mode": "chat_completions",
@@ -2122,12 +2169,15 @@ class FakeOpenAIClient:
         self.closed = True
 
 
-def make_chunk(content=None, tool_calls=None):
+def make_chunk(content=None, tool_calls=None, reasoning=None, reasoning_field="reasoning_content"):
+    delta = SimpleNamespace(
+        content=content, tool_calls=tool_calls or [])
+    if reasoning is not None:
+        setattr(delta, reasoning_field, reasoning)
     return SimpleNamespace(
         choices=[
             SimpleNamespace(
-                delta=SimpleNamespace(
-                    content=content, tool_calls=tool_calls or []),
+                delta=delta,
                 finish_reason=None,
                 index=0,
             )
@@ -2252,6 +2302,45 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.client.seen_tools, [None])
         self.assertEqual(
             events[-1], {"type": "assistant_done", "content": "Plain answer"})
+
+    def test_thinking_deltas_stay_out_of_answer_and_history(self) -> None:
+        config = AppConfig(max_iterations=1)
+        agent = Agent(
+            config=config, tool_registry=create_default_tool_registry(config))
+        agent.client = DummyClient(
+            [[
+                {"thinking": "Consider "},
+                {"thinking": "the options."},
+                {"content": "Final answer."},
+            ]]
+        )
+
+        events = list(agent.run("Think it through"))
+
+        thinking = "".join(
+            event.get("delta", "")
+            for event in events
+            if event.get("type") == "thinking_delta"
+        )
+        content = "".join(
+            event.get("delta", "")
+            for event in events
+            if event.get("type") == "content_delta"
+        )
+        self.assertEqual(thinking, "Consider the options.")
+        self.assertEqual(content, "Final answer.")
+        self.assertEqual(
+            events[-1],
+            {
+                "type": "assistant_done",
+                "content": "Final answer.",
+                "thinking": "Consider the options.",
+            },
+        )
+        self.assertEqual(
+            agent.messages[-1],
+            {"role": "assistant", "content": "Final answer."},
+        )
 
     def test_builtin_tools_disabled_omits_builtins_but_keeps_tool_calling_enabled(self) -> None:
         config = AppConfig(max_iterations=1, builtin_tools_enabled=False)
@@ -3005,6 +3094,94 @@ class LlmClientTests(unittest.TestCase):
         self.assertEqual(
             fake_sdk_client.chat.completions.last_create["messages"], [])
 
+    def test_openai_compatible_stream_emits_reasoning_deltas(self) -> None:
+        profile = ModelProfile(
+            name="remote",
+            provider="openai_compatible",
+            model="reasoning-model",
+            base_url="https://example.com/v1",
+            api_key="secret",
+        )
+        client = OpenAICompatibleClient(profile=profile)
+        fake_sdk_client = FakeOpenAIClient(
+            stream=[
+                make_chunk(reasoning="Consider "),
+                make_chunk(reasoning="the options.", reasoning_field="reasoning"),
+                make_chunk(content="Answer"),
+            ]
+        )
+        client._client_factory = lambda **kwargs: fake_sdk_client
+
+        chunks = list(client.chat_stream(messages=[], tools=[]))
+
+        self.assertEqual(
+            chunks,
+            [
+                {"thinking": "Consider "},
+                {"thinking": "the options."},
+                {"content": "Answer"},
+            ],
+        )
+
+    def test_openai_compatible_thinking_effort_sets_reasoning_effort(self) -> None:
+        profile = ModelProfile(
+            name="remote",
+            provider="openai_compatible",
+            model="reasoning-model",
+            base_url="https://example.com/v1",
+            api_key="secret",
+            thinking="high",
+        )
+        client = OpenAICompatibleClient(profile=profile)
+        fake_sdk_client = FakeOpenAIClient(
+            stream=[make_chunk(content="Answer")]
+        )
+        client._client_factory = lambda **kwargs: fake_sdk_client
+
+        list(client.chat_stream(messages=[], tools=[]))
+
+        self.assertEqual(
+            fake_sdk_client.chat.completions.last_create["reasoning_effort"],
+            "high",
+        )
+
+    def test_openai_compatible_usage_includes_reasoning_tokens(self) -> None:
+        profile = ModelProfile(
+            name="remote",
+            provider="openai_compatible",
+            model="reasoning-model",
+            base_url="https://example.com/v1",
+            api_key="secret",
+        )
+        usage_chunk = SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(
+                prompt_tokens=10,
+                completion_tokens=5,
+                total_tokens=15,
+                completion_tokens_details=SimpleNamespace(
+                    reasoning_tokens=3),
+            ),
+        )
+        client = OpenAICompatibleClient(profile=profile)
+        client._client_factory = lambda **kwargs: FakeOpenAIClient(
+            stream=[make_chunk(content="Answer"), usage_chunk]
+        )
+
+        chunks = list(client.chat_stream(messages=[], tools=[]))
+
+        self.assertEqual(
+            chunks[-1],
+            {
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "total_tokens": 15,
+                    "reasoning_tokens": 3,
+                }
+            },
+        )
+
     def test_responses_stream_adapts_messages_tools_text_and_function_calls(self) -> None:
         profile = ModelProfile(
             name="responses",
@@ -3100,6 +3277,46 @@ class LlmClientTests(unittest.TestCase):
                     "strict": False,
                 }
             ],
+        )
+
+    def test_responses_stream_emits_reasoning_summary_and_effort(self) -> None:
+        profile = ModelProfile(
+            name="responses",
+            provider="openai",
+            model="gpt-5-mini",
+            base_url="https://api.openai.com/v1",
+            api_mode="responses",
+            api_key="secret",
+            thinking="medium",
+        )
+        fake_sdk_client = FakeOpenAIClient(
+            response_streams=[
+                [
+                    make_response_event(
+                        "response.reasoning_summary_text.delta",
+                        delta="Check the files.",
+                    ),
+                    make_response_event(
+                        "response.output_text.delta", delta="Done."),
+                    make_response_event(
+                        "response.completed",
+                        response=SimpleNamespace(output=[]),
+                    ),
+                ]
+            ]
+        )
+        client = OpenAIResponsesClient(profile)
+        client._client_factory = lambda **kwargs: fake_sdk_client
+
+        chunks = list(client.chat_stream([], []))
+
+        self.assertEqual(
+            chunks,
+            [{"thinking": "Check the files."}, {"content": "Done."}],
+        )
+        self.assertEqual(
+            fake_sdk_client.responses.last_create["reasoning"],
+            {"summary": "auto", "effort": "medium"},
         )
 
     def test_responses_client_preserves_reasoning_for_tool_continuation(self) -> None:
@@ -3364,6 +3581,66 @@ class ProfileStoreTests(unittest.TestCase):
         self.assertEqual(store.get().provider, "openai_compatible")
         self.assertEqual(store.get().api_key_env, "VLLM_API_KEY")
         self.assertEqual(store.get().resolved_api_mode(), "chat_completions")
+
+    def test_profile_thinking_round_trip_and_env_default(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "profiles.json")
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump(
+                    {
+                        "default_profile": "reasoning",
+                        "profiles": {
+                            "reasoning": {
+                                "provider": "openai",
+                                "model": "gpt-5-mini",
+                                "thinking": "high",
+                            },
+                            "plain": {
+                                "provider": "ollama",
+                                "model": "llama3.1",
+                            },
+                        },
+                    },
+                    file,
+                )
+
+            store = load_profile_store(path)
+            self.assertEqual(store.get("reasoning").thinking, "high")
+            self.assertEqual(store.get("plain").thinking, "off")
+            save_profile_store(store)
+            reloaded = load_profile_store(path)
+
+        self.assertEqual(reloaded.get("reasoning").thinking, "high")
+        self.assertEqual(reloaded.get("plain").thinking, "off")
+
+    def test_environment_fallback_reads_thinking_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "profiles.json")
+            with mock.patch.dict(os.environ, {"PYAGENT_THINKING": "medium"}):
+                store = load_profile_store(path)
+
+        self.assertEqual(store.get().thinking, "medium")
+
+    def test_profile_thinking_rejects_unknown_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "profiles.json")
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump(
+                    {
+                        "default_profile": "bad",
+                        "profiles": {
+                            "bad": {
+                                "provider": "ollama",
+                                "model": "llama3.1",
+                                "thinking": "maximum",
+                            }
+                        },
+                    },
+                    file,
+                )
+
+            with self.assertRaisesRegex(ValueError, "Unsupported thinking mode"):
+                load_profile_store(path)
 
     def test_profile_store_loads_responses_mode_and_chat_is_default(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -6013,3 +6290,59 @@ class UsageStreamTests(unittest.TestCase):
         self.assertEqual(chunks[-1], {
             "usage": {"prompt_tokens": 42, "completion_tokens": 5, "total_tokens": 47}
         })
+
+
+class OllamaThinkingTests(unittest.TestCase):
+    def test_ollama_stream_emits_thinking_and_sends_think_flag(self) -> None:
+        profile = ModelProfile(
+            name="local",
+            provider="ollama",
+            model="thinking-model",
+            base_url="http://localhost:11434",
+            thinking="auto",
+        )
+        lines = [
+            '{"message": {"role": "assistant", "thinking": "Think "}, "done": false}',
+            '{"message": {"role": "assistant", "thinking": "carefully."}, "done": false}',
+            '{"message": {"role": "assistant", "content": "Answer"}, "done": false}',
+            '{"message": {"role": "assistant", "content": ""}, "done": true}',
+        ]
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_lines(self, decode_unicode=True):
+                return iter(lines)
+
+        class FakeSession:
+            def __init__(self):
+                self.posts = []
+
+            def post(self, url, json=None, stream=None, timeout=None, headers=None):
+                self.posts.append(json)
+                return FakeResponse()
+
+            def close(self):
+                return None
+
+        client = OllamaClient(profile)
+        client.session = FakeSession()
+
+        chunks = list(client.chat_stream([{"role": "user", "content": "hi"}]))
+
+        self.assertEqual(
+            chunks,
+            [
+                {"thinking": "Think "},
+                {"thinking": "carefully."},
+                {"content": "Answer"},
+            ],
+        )
+        self.assertIs(client.session.posts[0]["think"], True)

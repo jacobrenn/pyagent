@@ -235,6 +235,67 @@ class CliStreamTests(unittest.TestCase):
         self.assertEqual(code, EXIT_OK)
         self.assertEqual(out, "Hello")
 
+    def _thinking_agent(self):
+        agent = self._fake_agent()
+        agent.run.side_effect = lambda prompt: iter([
+            {"type": "thinking_delta", "delta": "Think "},
+            {"type": "thinking_delta", "delta": "carefully."},
+            {"type": "content_delta", "delta": "Answer"},
+            {
+                "type": "assistant_done",
+                "content": "Answer",
+                "thinking": "Think carefully.",
+            },
+        ])
+        return agent
+
+    def test_thinking_is_hidden_by_default(self):
+        agent = self._thinking_agent()
+        with mock.patch("pyagent.main.build_agent_for_request", return_value=agent):
+            code, out, err = run_cli(
+                ["--prompt", "hi"],
+                user_dir=self.user_dir,
+            )
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(out, "Answer")
+        self.assertEqual(err, "")
+
+    def test_show_thinking_writes_reasoning_to_stderr(self):
+        agent = self._thinking_agent()
+        with mock.patch("pyagent.main.build_agent_for_request", return_value=agent):
+            code, out, err = run_cli(
+                ["--prompt", "hi", "--show-thinking"],
+                user_dir=self.user_dir,
+            )
+        self.assertEqual(code, EXIT_OK)
+        self.assertEqual(out, "Answer")
+        self.assertIn("Think carefully.", err)
+
+    def test_show_thinking_json_stream_emits_reasoning_events(self):
+        agent = self._thinking_agent()
+        with mock.patch("pyagent.main.build_agent_for_request", return_value=agent):
+            code, out, err = run_cli(
+                ["--prompt", "hi", "--json", "--stream", "--show-thinking"],
+                user_dir=self.user_dir,
+            )
+        self.assertEqual(code, EXIT_OK, msg=err)
+        events = [json.loads(line)
+                  for line in out.splitlines() if line.strip()]
+        types = [event["event"]["type"]
+                 for event in events if "event" in event]
+        self.assertEqual(
+            types,
+            [
+                "thinking_delta",
+                "thinking_delta",
+                "content_delta",
+                "assistant_done",
+                "done",
+            ],
+        )
+        self.assertEqual(
+            events[-1]["event"]["data"]["thinking"], "Think carefully.")
+
     def test_run_failure_envelope(self):
         agent = self._fake_agent()
         agent.run.side_effect = lambda prompt: iter([

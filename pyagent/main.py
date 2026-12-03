@@ -323,6 +323,7 @@ def _handle_sessions_command(args: argparse.Namespace) -> Result:
             json_output=_json_mode(args),
             stream=getattr(args, "stream", False),
             with_messages=getattr(args, "with_messages", False),
+            show_thinking=getattr(args, "show_thinking", False),
             source="cli",
             warnings=warnings,
             extra={"resumed_from": args.run_id},
@@ -551,6 +552,7 @@ def _handle_agents_command(args: argparse.Namespace) -> Result | None:
                     json_output=_json_mode(args),
                     stream=getattr(args, "stream", False),
                     with_messages=getattr(args, "with_messages", False),
+                    show_thinking=getattr(args, "show_thinking", False),
                     source="cli",
                     extra={"agent": definition.name,
                            "revision": definition.revision},
@@ -939,6 +941,7 @@ def _profile_human(profile: dict[str, Any]) -> str:
         f"Name:          {profile['name']}",
         f"Provider:      {profile['provider']}",
         f"API mode:      {profile['api_mode']}",
+        f"Thinking:      {profile.get('thinking', 'off')}",
         f"Model:         {profile['model']}",
         f"Base URL:      {profile['base_url']}",
         f"API key env:   {profile.get('api_key_env') or '-'}",
@@ -1086,6 +1089,7 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
                 headers=headers,
                 httpx_kwargs=httpx_kwargs,
                 generation=generation,
+                thinking=getattr(args, "thinking", "off"),
             )
             profile = normalize_model_profile(profile)
         except ValueError as exc:
@@ -1115,13 +1119,22 @@ def _handle_profiles_command(args: argparse.Namespace) -> Result:
             "model": current.model,
             "base_url": current.base_url,
             "api_mode": current.api_mode,
+            "thinking": current.thinking,
             "api_key": current.api_key,
             "api_key_env": current.api_key_env,
             "headers": dict(current.headers),
             "httpx_kwargs": dict(current.httpx_kwargs),
             "generation": dict(current.generation),
         }
-        for field_name in ("provider", "model", "base_url", "api_mode", "api_key", "api_key_env"):
+        for field_name in (
+            "provider",
+            "model",
+            "base_url",
+            "api_mode",
+            "thinking",
+            "api_key",
+            "api_key_env",
+        ):
             value = getattr(args, field_name, None)
             if value is not None:
                 values[field_name] = value
@@ -1892,6 +1905,13 @@ def _add_run_flags(parser: argparse.ArgumentParser) -> None:
         help="Stream assistant output as it arrives (plain text, or NDJSON with --json)",
     )
     parser.add_argument(
+        "--show-thinking", action="store_true",
+        help=(
+            "Include model reasoning in the run output. Human-readable thinking "
+            "is written to stderr; JSON output adds thinking fields/events."
+        ),
+    )
+    parser.add_argument(
         "--with-messages", action="store_true",
         help="Include the full message history in the JSON result (implies --json payload size)",
     )
@@ -2049,6 +2069,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="OpenAI API mode: chat_completions (default) or responses",
     )
     create_parser.add_argument(
+        "--thinking",
+        choices=("off", "auto", "low", "medium", "high"),
+        default="off",
+        help="Reasoning mode: off, auto, or an effort level where supported",
+    )
+    create_parser.add_argument(
         "--api-key", "--api_key", dest="api_key",
         help="Inline API key (prefer --api-key-env for shared machines)")
     create_parser.add_argument(
@@ -2079,6 +2105,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--base-url", "--base_url", dest="base_url")
     update_parser.add_argument(
         "--api-mode", "--api_mode", dest="api_mode")
+    update_parser.add_argument(
+        "--thinking",
+        choices=("off", "auto", "low", "medium", "high"),
+        help="Reasoning mode: off, auto, or an effort level where supported",
+    )
     update_parser.add_argument(
         "--api-key", "--api_key", dest="api_key")
     update_parser.add_argument(
@@ -2588,6 +2619,7 @@ def _dispatch(args: argparse.Namespace) -> Result | None:
                 json_output=_json_mode(args),
                 stream=getattr(args, "stream", False),
                 with_messages=getattr(args, "with_messages", False),
+                show_thinking=getattr(args, "show_thinking", False),
                 source="cli",
             )
         finally:

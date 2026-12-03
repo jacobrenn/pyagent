@@ -137,6 +137,24 @@ class RunLoggingTests(unittest.TestCase):
         self.assertIsNone(agent._run_log)
         self.assertIsNone(agent._active_run_generator)
 
+    def test_thinking_is_logged_without_entering_model_history(self):
+        agent = self.agent(
+            [[
+                {"thinking": "Think "},
+                {"thinking": "carefully."},
+                {"content": "Done"},
+            ]]
+        )
+
+        list(agent.run("Hi"))
+
+        log = records(agent.last_log_path)
+        self.assertEqual(log[-1]["type"], "run_end")
+        self.assertEqual(
+            log[-1]["attributes"]["thinking"], "Think carefully.")
+        self.assertEqual(
+            agent.messages[-1], {"role": "assistant", "content": "Done"})
+
     def test_multiple_turns_link_parent_and_reset_starts_new_conversation(self):
         agent = self.agent(
             [[{"content": "one"}], [{"content": "two"}], [{"content": "three"}]])

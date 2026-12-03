@@ -8,7 +8,11 @@ from .generation import (
     format_generation,
     normalize_generation,
 )
-from .model_profiles import ModelProfile, default_base_url_for_provider
+from .model_profiles import (
+    ModelProfile,
+    default_base_url_for_provider,
+    normalize_thinking,
+)
 from .external_tools import find_tool_script, move_tool_script
 from .scaffold import ScaffoldError, create_user_tool
 from .tools import BUILTIN_ORIGIN, EXTERNAL_ORIGIN, MCP_ORIGIN
@@ -47,7 +51,7 @@ def _parse_max_iterations(value: str) -> tuple[int | None, str | None]:
 
 def _parse_profile_add_options(app: PyAgentApp, args: list[str]) -> tuple[dict[str, Any], str | None]:
     if not args:
-        return {}, "Usage: `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>] [generation.<key>=<value> ...]`"
+        return {}, "Usage: `/profile add <name> provider=<provider> model=<model> [api_mode=chat_completions|responses] [thinking=off|auto|low|medium|high] [base_url=<url>] [api_key_env=<ENV>] [api_key=<KEY>] [default=true|false] [switch=true|false] [header.<Name>=<Value>] [generation.<key>=<value> ...]`"
     name = args[0].strip()
     if not name:
         return {}, "Profile name must not be empty."
@@ -271,6 +275,7 @@ def handle_profile(app: PyAgentApp, args: list[str]) -> bool:
             f"- Name: `{profile.name}`",
             f"- Provider: `{profile.provider}`",
             f"- API mode: `{profile.resolved_api_mode()}`",
+            f"- Thinking: `{profile.thinking}`",
             f"- Model: `{profile.model}`",
             f"- Base URL: `{profile.base_url}`",
             f"- API key env: `{profile.api_key_env or '<none>'}`",
@@ -297,6 +302,7 @@ def handle_profile(app: PyAgentApp, args: list[str]) -> bool:
             profile = ModelProfile(
                 name=profile_name, provider=provider, model=model, base_url=base_url,
                 api_mode=str(options.get("api_mode", "chat_completions")),
+                thinking=normalize_thinking(options.get("thinking", "off")),
                 api_key=str(options.get("api_key", "")).strip() or None,
                 api_key_env=str(options.get(
                     "api_key_env", "")).strip() or None,
@@ -309,7 +315,7 @@ def handle_profile(app: PyAgentApp, args: list[str]) -> bool:
         except ValueError as exc:
             app._add_system_note(f"Could not save profile: `{exc}`")
             return True
-        details = [f"Saved profile `{profile.name}`.", f"Provider: `{profile.provider}`", f"API mode: `{profile.resolved_api_mode()}`", f"Model: `{profile.model}`",
+        details = [f"Saved profile `{profile.name}`.", f"Provider: `{profile.provider}`", f"API mode: `{profile.resolved_api_mode()}`", f"Thinking: `{profile.thinking}`", f"Model: `{profile.model}`",
                    f"Base URL: `{profile.base_url}`", f"Profile file: `{app.agent.profile_store.path}`"]
         if profile.generation:
             details.append(

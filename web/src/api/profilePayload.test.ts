@@ -24,6 +24,7 @@ const draft: ProfileDraft = {
   name: profile.name,
   provider: profile.provider,
   apiMode: profile.api_mode,
+  thinking: profile.thinking ?? "off",
   model: profile.model,
   baseUrl: profile.base_url,
   apiKey: "",

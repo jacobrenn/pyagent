@@ -25,6 +25,7 @@ function blankDraft(): ProfileDraft {
     name: "",
     provider: "ollama",
     apiMode: "chat_completions",
+    thinking: "off",
     model: "",
     baseUrl: "",
     apiKey: "",
@@ -45,6 +46,7 @@ function draftForProfile(profile: Profile): ProfileDraft {
     name: profile.name,
     provider: profile.provider,
     apiMode: profile.api_mode,
+    thinking: profile.thinking ?? "off",
     model: profile.model,
     baseUrl: profile.base_url,
     apiKey: "",
@@ -301,6 +303,19 @@ export function ProfilesPage({
                   >
                     <option value="chat_completions">Chat Completions</option>
                     <option value="responses" disabled={draft.provider === "ollama"}>Responses</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Thinking</span>
+                  <select
+                    value={draft.thinking}
+                    onChange={(event) => updateDraft("thinking", event.currentTarget.value)}
+                  >
+                    <option value="off">Off</option>
+                    <option value="auto">Auto</option>
+                    <option value="low">Low effort</option>
+                    <option value="medium">Medium effort</option>
+                    <option value="high">High effort</option>
                   </select>
                 </label>
                 <ModelPicker

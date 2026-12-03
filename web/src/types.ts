@@ -20,6 +20,7 @@ export interface Profile {
   redacted_headers: string[];
   httpx_kwargs: Record<string, unknown>;
   generation: Record<string, unknown>;
+  thinking?: string;
   is_default: boolean;
 }
 
@@ -208,6 +209,7 @@ export interface StreamEvent {
   type: string;
   delta?: string;
   response?: string;
+  thinking?: string;
   message?: string;
   code?: string;
   profile?: string;
@@ -288,6 +290,7 @@ export interface TranscriptEntry {
   id: string;
   kind: TranscriptEntryKind;
   content: string;
+  thinking?: string;
   createdAt: string;
   toolCallId?: string;
   toolName?: string;

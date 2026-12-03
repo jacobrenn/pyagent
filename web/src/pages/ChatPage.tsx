@@ -363,6 +363,28 @@ export function ChatPage({
       setRunStatus("Thinking…");
       return;
     }
+    if (eventData.type === "thinking_delta") {
+      if (!state.assistantId) {
+        const assistant = entry("assistant", "");
+        state.assistantId = assistant.id;
+        setActiveAssistantId(assistant.id);
+        updateConversation(conversationId, (conversation) => ({
+          ...conversation,
+          entries: [...conversation.entries, assistant],
+        }));
+      }
+      const assistantId = state.assistantId;
+      updateConversation(conversationId, (conversation) => ({
+        ...conversation,
+        entries: conversation.entries.map((item) =>
+          item.id === assistantId
+            ? { ...item, thinking: (item.thinking ?? "") + (eventData.delta ?? "") }
+            : item,
+        ),
+      }));
+      setRunStatus("Thinking…");
+      return;
+    }
     if (eventData.type === "content_delta") {
       if (!state.assistantId) {
         const assistant = entry("assistant", "");
@@ -448,6 +470,30 @@ export function ChatPage({
           }));
         } else if (eventData.response) {
           const assistant = entry("assistant", eventData.response);
+          state.assistantId = assistant.id;
+          setActiveAssistantId(assistant.id);
+          updateConversation(conversationId, (conversation) => ({
+            ...conversation,
+            entries: [...conversation.entries, assistant],
+          }));
+        }
+      }
+      if (eventData.thinking) {
+        if (state.assistantId) {
+          const assistantId = state.assistantId;
+          updateConversation(conversationId, (conversation) => ({
+            ...conversation,
+            entries: conversation.entries.map((item) =>
+              item.id === assistantId
+                ? { ...item, thinking: eventData.thinking }
+                : item,
+            ),
+          }));
+        } else {
+          const assistant = entry("assistant", eventData.response ?? "", {
+            thinking: eventData.thinking,
+          });
+          state.assistantId = assistant.id;
           updateConversation(conversationId, (conversation) => ({
             ...conversation,
             entries: [...conversation.entries, assistant],
