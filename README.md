@@ -84,6 +84,17 @@ pyagent --prompt "Summarize this repository"
 - Speaks the **Model Context Protocol (MCP)**: any MCP server (stdio or Streamable HTTP) you configure becomes a source of first-class, model-callable tools.
 - Includes optional **single-shot CLI**, **HTTP API**, **Python client**, and **browser-hosted TUI** modes.
 
+## Stability, architecture, and security
+
+PyAgent remains pre-1.0. The stabilization policy makes the existing architecture and public behavior explicit without freezing internal implementation details:
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) maps the module boundaries and stable core invariants.
+- [STABILITY.md](STABILITY.md) defines public compatibility surfaces, versioning, deprecation, and overhaul review rules.
+- [SECURITY.md](SECURITY.md) documents the local-first, single-user trust model and private vulnerability reporting.
+- [CHANGELOG.md](CHANGELOG.md) records user-facing changes and migration notes.
+
+The HTTP API is intended for trusted environments unless authentication and network controls are configured. Multi-tenant isolation is not a goal.
+
 ## Installation
 
 ### Standard install

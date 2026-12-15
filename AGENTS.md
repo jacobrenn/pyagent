@@ -14,6 +14,17 @@ This repo implements **PyAgent**, a lightweight coding agent built with:
 
 The project is intentionally lightweight. Prefer small, compatible changes over heavy abstractions unless a refactor clearly improves maintainability.
 
+## Stability and compatibility
+
+The repository has an explicit compatibility-first stabilization policy:
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) defines module boundaries and the stable core invariants that require an overhaul review to change.
+- [STABILITY.md](STABILITY.md) defines public contracts, pre-1.0 versioning, deprecation, schema compatibility, and the future 1.0 release gate.
+- [SECURITY.md](SECURITY.md) defines the local-first, single-user trust model and private reporting process.
+- [CHANGELOG.md](CHANGELOG.md) records user-facing changes under `Unreleased`.
+
+Do not change the stable core or public contracts as an incidental refactor. Internal implementation details may evolve behind those contracts. Version 1.0.0 is a future milestone, not part of the current stabilization work.
+
 ## Architecture overview
 
 Core files:
@@ -215,6 +226,9 @@ Examples:
 - external tool contract / UV-script schema
 - provider/profile configuration
 - profile reload or in-TUI profile editing behavior
+- public CLI, API, SSE, schema, tool, or extension contracts covered by `STABILITY.md`
+
+For every user-visible change, add an entry under `Unreleased` in `CHANGELOG.md`. Use the `Security` category for vulnerability fixes and call out migration or compatibility impacts explicitly.
 
 ## Coding style
 
