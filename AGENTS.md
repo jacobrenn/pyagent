@@ -22,6 +22,7 @@ The repository has an explicit compatibility-first stabilization policy:
 - [STABILITY.md](STABILITY.md) defines public contracts, pre-1.0 versioning, deprecation, schema compatibility, and the future 1.0 release gate.
 - [SECURITY.md](SECURITY.md) defines the local-first, single-user trust model and private reporting process.
 - [CHANGELOG.md](CHANGELOG.md) records user-facing changes under `Unreleased`.
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md) define PR validation and the manual release process. CI must never publish packages, create tags, or change the version.
 
 Do not change the stable core or public contracts as an incidental refactor. Internal implementation details may evolve behind those contracts. Version 1.0.0 is a future milestone, not part of the current stabilization work.
 

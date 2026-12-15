@@ -2142,3 +2142,5 @@ GitHub Actions runs on pull requests, pushes to `main`, and manual dispatch:
 - sdist/wheel builds, wheel metadata/content checks, and an installed-wheel CLI/client smoke test in a Python-only environment.
 
 CI is validation only. It does not publish packages, create release tags, or change the version in `pyproject.toml`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for change/review guidance and [RELEASING.md](RELEASING.md) for the manual release checklist.

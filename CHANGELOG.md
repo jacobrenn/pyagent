@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added `ARCHITECTURE.md`, `STABILITY.md`, and `SECURITY.md` to define the stable core, public compatibility surfaces, deployment trust model, and private vulnerability-reporting process.
 - Added this curated changelog with recent release backfill.
 - Added GitHub Actions validation for Python 3.10–3.12, browser typecheck/tests/build, packaged browser assets, sdist/wheel builds, and an installed-wheel CLI/client smoke test.
+- Added contributor, manual release, and pull-request checklist guidance covering compatibility review, security boundaries, validation, and changelog entries.
 
 ### Changed
 
