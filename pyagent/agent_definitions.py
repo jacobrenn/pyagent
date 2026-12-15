@@ -18,7 +18,7 @@ from .external_tools import (
     default_runner_command,
     discover_external_tools,
 )
-from .mcp_config import is_mcp_tool_name
+from .mcp_config import McpConfigError, is_mcp_tool_name
 from .model_profiles import load_profile_store
 from .project_context import load_full_context, resolve_available_skill
 from .resources import PROMPT_KIND, resolve_resource
@@ -338,6 +338,71 @@ def validate_agent_definition(
     cwd: str | os.PathLike[str] | None = None,
     config: AppConfig | None = None,
     resolved_workspace: str | os.PathLike[str] | None = None,
+    mcp_auth: dict[str, Any] | None = None,
+    mcp_scope: Any = None,
+    strict_mcp_auth: bool = False,
+) -> AgentDefinitionValidation:
+    """Resolve a definition, optionally using per-run MCP credentials.
+
+    A caller-owned ``mcp_scope`` is reused (and not closed). Otherwise a
+    temporary scope is opened for validation and closed before returning.
+    """
+    runtime_config = config or AppConfig.from_env()
+    owned_scope = None
+    discovery_failed = False
+    discovery_warning = ""
+    if not getattr(runtime_config, "mcp_enabled", True):
+        mcp_scope = None
+    if mcp_scope is None and getattr(runtime_config, "mcp_enabled", True):
+        from .mcp_runtime import get_mcp_manager
+
+        try:
+            mcp_scope = get_mcp_manager().open_run_scope(
+                mcp_auth or {},
+                user_dir=runtime_config.user_dir,
+                connect_timeout=runtime_config.mcp_connect_timeout,
+                strict_required=strict_mcp_auth,
+            )
+            owned_scope = mcp_scope
+        except McpConfigError as exc:
+            return AgentDefinitionValidation(
+                valid=False, errors=(str(exc),), warnings=(), resolved={})
+        except Exception as exc:
+            # Preserve the historical best-effort behavior for unexpected
+            # discovery failures; explicit auth errors above stay fatal.
+            discovery_failed = True
+            discovery_warning = f"Could not discover MCP tools: {exc}"
+            mcp_scope = None
+    try:
+        result = _validate_agent_definition_impl(
+            definition,
+            cwd=cwd,
+            config=runtime_config,
+            resolved_workspace=resolved_workspace,
+            mcp_scope=mcp_scope,
+            mcp_discovery_failed=discovery_failed,
+        )
+        if discovery_warning:
+            result = AgentDefinitionValidation(
+                valid=result.valid,
+                errors=result.errors,
+                warnings=(discovery_warning, *result.warnings),
+                resolved=result.resolved,
+            )
+        return result
+    finally:
+        if owned_scope is not None:
+            owned_scope.close()
+
+
+def _validate_agent_definition_impl(
+    definition: AgentDefinition,
+    *,
+    cwd: str | os.PathLike[str] | None = None,
+    config: AppConfig | None = None,
+    resolved_workspace: str | os.PathLike[str] | None = None,
+    mcp_scope: Any = None,
+    mcp_discovery_failed: bool = False,
 ) -> AgentDefinitionValidation:
     runtime_config = config or AppConfig.from_env()
     errors: list[str] = []
@@ -442,27 +507,17 @@ def validate_agent_definition(
                 warnings.append(
                     f"External tool {entry.script_path.name}: {entry.error}")
         mcp_specs = None
-        mcp_discovery_failed = False
-        if getattr(runtime_config, "mcp_enabled", True):
-            try:
-                from .mcp_runtime import get_mcp_manager
-
-                mcp_discovery = get_mcp_manager().ensure_tools(
-                    user_dir=runtime_config.user_dir,
-                    connect_timeout=runtime_config.mcp_connect_timeout,
-                )
-                if mcp_discovery.error:
-                    mcp_discovery_failed = True
-                    warnings.append(
-                        f"MCP configuration error: {mcp_discovery.error}")
-                mcp_specs = mcp_discovery.specs
-                for server in mcp_discovery.servers:
-                    if server.status == "error":
-                        warnings.append(
-                            f"MCP server {server.name!r}: {server.error}")
-            except Exception as exc:
+        if mcp_scope is not None:
+            mcp_discovery = mcp_scope.discovery
+            if mcp_discovery.error:
                 mcp_discovery_failed = True
-                warnings.append(f"Could not discover MCP tools: {exc}")
+                warnings.append(
+                    f"MCP configuration error: {mcp_discovery.error}")
+            mcp_specs = mcp_discovery.specs
+            for server in mcp_discovery.servers:
+                if server.status == "error":
+                    warnings.append(
+                        f"MCP server {server.name!r}: {server.error}")
         registry = create_default_tool_registry(
             runtime_config,
             external_specs=external_specs,
@@ -548,6 +603,9 @@ def build_agent_from_definition(
     user_dir: str | os.PathLike[str] | None = None,
     config: AppConfig | None = None,
     resolved_workspace: str | os.PathLike[str] | None = None,
+    mcp_auth: dict[str, Any] | None = None,
+    mcp_scope: Any = None,
+    strict_mcp_auth: bool = False,
 ):
     """Resolve a definition; resume may supply its already-resolved workspace."""
     from .agent import Agent
@@ -558,40 +616,71 @@ def build_agent_from_definition(
     store = AgentDefinitionStore(config.user_dir)
     definition = store.get(name, revision=revision)
 
-    validation = validate_agent_definition(
-        definition, cwd=cwd, config=config, resolved_workspace=resolved_workspace)
-    if not validation.valid:
-        details = "; ".join(validation.errors)
-        raise AgentDefinitionError(
-            f"Agent definition {definition.name!r} is invalid: {details}"
+    owned_scope = None
+    if mcp_scope is None and getattr(config, "mcp_enabled", True):
+        from .mcp_runtime import get_mcp_manager
+
+        try:
+            mcp_scope = get_mcp_manager().open_run_scope(
+                mcp_auth or {},
+                user_dir=config.user_dir,
+                connect_timeout=config.mcp_connect_timeout,
+                strict_required=strict_mcp_auth,
+            )
+            owned_scope = mcp_scope
+        except McpConfigError as exc:
+            raise AgentDefinitionError(str(exc)) from exc
+    if not getattr(config, "mcp_enabled", True):
+        mcp_scope = None
+
+    try:
+        validation = validate_agent_definition(
+            definition,
+            cwd=cwd,
+            config=config,
+            resolved_workspace=resolved_workspace,
+            mcp_scope=mcp_scope,
         )
+        if not validation.valid:
+            details = "; ".join(validation.errors)
+            raise AgentDefinitionError(
+                f"Agent definition {definition.name!r} is invalid: {details}"
+            )
 
-    if definition.max_iterations is not None:
-        config.max_iterations = definition.max_iterations
-    if definition.prompt:
-        config.system_prompt_path = validation.resolved["prompt"]["path"]
-    if definition.tools == ():
-        config.tools_enabled = False
+        if definition.max_iterations is not None:
+            config.max_iterations = definition.max_iterations
+        if definition.prompt:
+            config.system_prompt_path = validation.resolved["prompt"]["path"]
+        if definition.tools == ():
+            config.tools_enabled = False
 
-    workspace = Path(validation.resolved["workspace"])
-    skill_ids = list(validation.resolved["skills"])
-    project_context, context_sources = load_full_context(
-        workspace,
-        user_dir=config.user_dir,
-        loaded_user_skills=skill_ids,
-    )
-    agent = Agent(
-        profile=definition.profile,
-        model=definition.model,
-        config=config,
-        project_context=project_context,
-        project_context_files=[source.label for source in context_sources],
-        allowed_tools=list(
-            definition.tools) if definition.tools is not None else None,
-        workspace=workspace,
-        restrict_workspace=True,
-        generation=definition.generation,
-    )
+        workspace = Path(validation.resolved["workspace"])
+        skill_ids = list(validation.resolved["skills"])
+        project_context, context_sources = load_full_context(
+            workspace,
+            user_dir=config.user_dir,
+            loaded_user_skills=skill_ids,
+        )
+        agent = Agent(
+            profile=definition.profile,
+            model=definition.model,
+            config=config,
+            project_context=project_context,
+            project_context_files=[source.label for source in context_sources],
+            allowed_tools=list(
+                definition.tools) if definition.tools is not None else None,
+            workspace=workspace,
+            restrict_workspace=True,
+            generation=definition.generation,
+            mcp_scope=mcp_scope,
+        )
+    except Exception:
+        if owned_scope is not None:
+            owned_scope.close()
+        raise
+    if owned_scope is not None:
+        # Ownership transferred to the successfully constructed agent.
+        owned_scope = None
     agent.run_metadata.update({
         "agent": definition.name,
         "agent_revision": definition.revision,

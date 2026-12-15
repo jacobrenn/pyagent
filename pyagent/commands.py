@@ -936,6 +936,7 @@ def _parse_mcp_add_args(tokens: list[str]):
     headers: dict[str, str] = {}
     cwd: str | None = None
     enabled = True
+    require_per_run_auth = False
 
     for token in tokens[1:]:
         if "=" not in token:
@@ -958,6 +959,8 @@ def _parse_mcp_add_args(tokens: list[str]):
         elif lowered in {"disabled", "enabled"}:
             flag = _parse_bool_option(value)
             enabled = flag if lowered == "enabled" else not flag
+        elif lowered == "require_per_run_auth":
+            require_per_run_auth = _parse_bool_option(value)
         elif key.startswith("env."):
             env[key[len("env."):]] = value
         elif key.lower().startswith("header."):
@@ -974,7 +977,10 @@ def _parse_mcp_add_args(tokens: list[str]):
 
     from .mcp_config import server_from_dict, McpConfigError as _McpConfigError
 
-    payload: dict = {"enabled": enabled}
+    payload: dict = {
+        "enabled": enabled,
+        "require_per_run_auth": require_per_run_auth,
+    }
     if command:
         payload["command"] = command.strip()
         payload["args"] = args

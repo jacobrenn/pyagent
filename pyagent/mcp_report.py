@@ -52,6 +52,8 @@ def mcp_entry_dict(server: Any, status: Any | None) -> dict[str, Any]:
         "name": server.name,
         "transport": server.transport,
         "enabled": server.enabled,
+        "require_per_run_auth": bool(
+            getattr(server, "require_per_run_auth", False)),
         "command": redacted.get("command"),
         "args": list(redacted.get("args") or []),
         "env": dict(redacted.get("env") or {}),

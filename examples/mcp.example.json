@@ -18,6 +18,10 @@
         "Authorization": "Bearer ${DOCS_TOKEN}"
       },
       "enabled": true
+    },
+    "remote-user-auth": {
+      "url": "https://api.example.com/mcp",
+      "require_per_run_auth": true
     }
   }
 }

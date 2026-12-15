@@ -692,6 +692,8 @@ Public paths are:
 
 The browser UI prompts for the key and keeps it in memory only; reloading the page clears it. All other routes, including `/version` and every data/action endpoint, are protected by default. API keys are never accepted as query parameters.
 
+This server key authenticates the calling service to PyAgent; it does not identify an end user to an MCP server. For per-user MCP identity, use the separate `mcp_auth` request field described under [Per-run MCP authentication](#per-run-mcp-authentication-http).
+
 ```bash
 curl http://127.0.0.1:8000/version \
   -H "Authorization: Bearer $PYAGENT_SERVER_API_KEY"
@@ -1008,6 +1010,8 @@ result = client.run(
     model="qwen2.5-coder:7b",
     cwd=".",
     skills=["code-review"],
+    # Optional per-run MCP HTTP headers for server-to-server callers:
+    # mcp_auth={"unifi": {"headers": {"Authorization": "Bearer <user token>"}}},
 )
 
 print(result.response)
@@ -1073,6 +1077,7 @@ Client details:
 
 - `PyAgentClient.health()` returns the decoded `/health` JSON payload.
 - `PyAgentClient(..., api_key="...")` sends `Authorization: Bearer ...` on JSON, SSE, and multipart requests. It takes precedence over an `Authorization` value in `headers`; omit `api_key` when server authentication is disabled.
+- `run()`, `stream_run()`, `run_agent()`, `stream_agent()`, and `validate_agent()` accept an explicit `mcp_auth={"server": {"headers": {...}}}` mapping for per-run MCP HTTP credentials. It is separate from the PyAgent server `api_key`, is sent only for that request, and must be supplied again for resumed runs.
 - `PyAgentClient.is_healthy()` returns `True` or `False` without raising on connection failures.
 - `PyAgentClient.version()` returns the decoded `/version` JSON payload.
 - `PyAgentClient.run(...)` returns a typed `RunResponse` object; `stream_run(...)` yields decoded SSE events.
@@ -1421,11 +1426,56 @@ MCP servers are configured in `~/.pyagent/mcp.json` (or `$PYAGENT_USER_DIR/mcp.j
 - `${VAR}` references in `command`, `args`, `env` values, `cwd`, `url`, and `headers` values are expanded from the process environment at load time. An unset variable marks the server as broken (the missing variable is named in the error); values are never silently substituted.
 - Keep secrets in the environment, not in the file. API/TUI responses mask `env`/`headers` values and the credentials/query parts of URLs.
 - Servers are enabled by default. Set `"enabled": false` to keep the configuration but skip the server.
+- HTTP servers may set `"require_per_run_auth": true` to require caller-supplied per-run headers and never use static credentials. When it is `false` or omitted, per-run headers are optional; static credentials are used only when the caller supplies none.
 - Configuration is user-global only; PyAgent does **not** auto-load MCP servers from the current working directory.
 - Stdio servers inherit a minimal safe environment (`PATH`, `HOME`, …) plus whatever you set in `env`.
 - Server stderr is captured to `~/.pyagent/logs/mcp-<name>-<hash>.log` instead of the terminal.
 
 An editable example ships at [`examples/mcp.example.json`](examples/mcp.example.json).
+
+### Per-run MCP authentication (HTTP)
+
+Server-to-server callers can pass a user's HTTP headers with each run instead of sharing the service account configured in `mcp.json`. This is intended for trusted backends such as UNIFI that authenticate the end user themselves:
+
+```json
+{
+  "version": 1,
+  "mcpServers": {
+    "unifi": {
+      "url": "https://unifi.example.com/mcp",
+      "require_per_run_auth": true
+    }
+  }
+}
+```
+
+Then include `mcp_auth` in any of the four run request bodies:
+
+```json
+{
+  "message": "Show my open incidents",
+  "mcp_auth": {
+    "unifi": {
+      "headers": {
+        "Authorization": "Bearer <end-user token>"
+      }
+    }
+  }
+}
+```
+
+The same field is accepted by `/run`, `/run/stream`, `/agents/{name}/run`, `/agents/{name}/run/stream`, and resume requests. Named-agent validation also accepts it in an optional JSON body. Python clients pass it explicitly as `mcp_auth=...`.
+
+Semantics:
+
+- `mcp_auth` keys must name configured, enabled **HTTP** MCP servers. stdio servers cannot use per-run auth.
+- Header values are literal, are sent on every MCP HTTP request for that run, and replace same-named static headers case-insensitively. Other static headers remain in effect.
+- `require_per_run_auth: true` fails closed when the required server has no per-run headers. Static credentials and static headers are never merged for that server; include every header the server needs in `mcp_auth`. Required-auth server URLs must not embed credentials, query parameters, or fragments.
+- With `require_per_run_auth: false` or omitted, per-run headers are optional; static credentials are used only when the caller supplies none. If supplied user credentials are rejected, the run fails rather than retrying as the default account.
+- Each run gets its own ephemeral MCP session(s), so tool discovery and permissions can differ per user. Ana may see every tool while Ben sees only a read-only subset. Per-user sessions never enter the process-wide pool used for static credentials.
+- The caller controls the token lifetime. PyAgent does not refresh it; an expired token fails subsequent MCP operations.
+- Credentials are never intentionally written to run logs, checkpoints, SSE events, API responses, or disk. MCP tool output and errors are redacted for the supplied values before they reach model history or logs.
+- The browser UI remains on the static MCP configuration; per-run auth is for server-to-server API callers. Browser runs against a `require_per_run_auth` server will not be able to use that server's tools.
 
 ### Managing MCP servers from the CLI
 
@@ -1434,6 +1484,7 @@ pyagent mcp list                      # servers and live connection status
 pyagent mcp show github               # one server (secrets redacted)
 pyagent mcp add github --command docker --arg=run --arg=-i --arg=--rm --arg=-e --arg=GITHUB_PERSONAL_ACCESS_TOKEN --arg=ghcr.io/github/github-mcp-server --env GITHUB_PERSONAL_ACCESS_TOKEN=$GITHUB_PERSONAL_ACCESS_TOKEN
 pyagent mcp add docs --url https://docs.example.com/mcp --header "Authorization: Bearer $DOCS_TOKEN"
+pyagent mcp add unifi --url https://unifi.example.com/mcp --require-per-run-auth
 pyagent mcp add local-only --command python3 --arg ./server.py --disabled
 pyagent mcp update github --arg=--verbose --enable   # partial update; unspecified fields keep their values
 pyagent mcp test github               # connect now and report latency and tools
@@ -1443,7 +1494,7 @@ pyagent mcp disable github            # keep the config, stop using the server
 pyagent mcp remove github
 ```
 
-`pyagent mcp list --no-connect` shows only the on-disk configuration without connecting to anything. `pyagent mcp update` accepts `--clear-cwd`, `--clear-args`, `--clear-env`, and `--clear-headers` to drop values, and `--enable`/`--disable` to flip the server on or off.
+`pyagent mcp list --no-connect` shows only the on-disk configuration without connecting to anything. `pyagent mcp update` accepts `--clear-cwd`, `--clear-args`, `--clear-env`, and `--clear-headers` to drop values, `--enable`/`--disable` to flip the server on or off, and `--require-per-run-auth` / `--no-require-per-run-auth` to control whether callers must supply per-run HTTP headers.
 
 ### Managing MCP servers from the TUI
 
@@ -1479,13 +1530,13 @@ query strings are masked the same way.
 - Tool names are namespaced as `mcp__<server>__<tool>` and sanitized to fit model tool-name limits; collisions resolve as built-in > external > MCP, and losers are reported by `/tools`.
 - MCP tools use the same registry as built-in tools, so they honor `/tools on|off`, agent-definition tool allowlists (including glob patterns such as `mcp__github__*`), and run logging.
 - Tool results are truncated to the shared output budget; non-text content (images, audio, embedded resources) is replaced with short placeholders. Structured tool results are appended as JSON.
-- Connections are pooled per process and reused across requests and agents. Unreachable servers are reported in `/tools` and `/mcp` and never prevent PyAgent from starting; `/mcp reload` reconnects them.
+- Static-credential connections are pooled per process and reused across requests and agents. Servers using per-run authentication get isolated, ephemeral sessions for each run instead. Unreachable servers are reported in `/tools` and `/mcp` and never prevent PyAgent from starting; `/mcp reload` reconnects them.
 - A tool error reported by a server is surfaced to the model as `Error: ...` tool output.
 - MCP resources and prompts are not exposed as model-callable constructs yet; tools only.
 
 ### MCP trust boundary
 
-An MCP server is arbitrary code (stdio) or an arbitrary remote endpoint (HTTP) running with your user's privileges. Configure only servers you trust. PyAgent passes no credentials beyond what you place in `env`/`headers` (use `${VAR}` indirection), redacts those values in API/TUI output, and cannot sandbox the server itself.
+An MCP server is arbitrary code (stdio) or an arbitrary remote endpoint (HTTP) running with your user's privileges. Configure only servers you trust. PyAgent passes no credentials beyond what you place in `env`/`headers` (use `${VAR}` indirection) or supply per run through `mcp_auth`, redacts those values in API/TUI output, and cannot sandbox the server itself. Per-run credentials are held in memory for the run and are never intentionally persisted or written to logs.
 
 ## Managing user skills, tools, and extensions from the CLI
 

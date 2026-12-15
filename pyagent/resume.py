@@ -62,6 +62,8 @@ def restore_session(
     profile: str | None = None,
     model: str | None = None,
     cwd: str | None = None,
+    mcp_auth: dict[str, Any] | None = None,
+    strict_mcp_auth: bool = False,
 ) -> RestoredSession:
     """Load history only. No model request or historical extension/tool replay.
 
@@ -116,7 +118,13 @@ def restore_session(
         config.default_profile = profile or saved_profile
         if name is not None:
             agent, definition, validation = build_agent_from_definition(
-                name, revision=revision, config=config, resolved_workspace=workspace)
+                name,
+                revision=revision,
+                config=config,
+                resolved_workspace=workspace,
+                mcp_auth=mcp_auth,
+                strict_mcp_auth=strict_mcp_auth,
+            )
             if definition.profile and definition.profile != saved_profile:
                 raise SessionError(
                     "Saved profile conflicts with the pinned agent definition.")
@@ -145,6 +153,7 @@ def restore_session(
                 config=config, project_context=context,
                 project_context_files=[source.label for source in sources],
                 workspace=workspace, allowed_tools=tools, restrict_workspace=True,
+                mcp_auth=mcp_auth, strict_mcp_auth=strict_mcp_auth,
             )
         # Restrict even after extension tool discovery; logs never enable tools.
         allowed = set(tools)

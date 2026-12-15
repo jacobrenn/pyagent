@@ -17,7 +17,12 @@ from .compaction import (
 )
 from .config import AppConfig, SYSTEM_PROMPT
 from .extensions import Ctx, EventBus, NoOpLog
-from .mcp_runtime import McpDiscoveryResult, get_mcp_manager
+from .mcp_runtime import (
+    McpConfigError,
+    McpDiscoveryResult,
+    McpRunScope,
+    get_mcp_manager,
+)
 from .skills import SkillSession
 from .external_tools import (
     DiscoveryResult,
@@ -73,6 +78,9 @@ class Agent:
         workspace: str | Path | None = None,
         restrict_workspace: bool = False,
         generation: dict[str, Any] | None = None,
+        mcp_auth: dict[str, Any] | None = None,
+        mcp_scope: McpRunScope | None = None,
+        strict_mcp_auth: bool = False,
     ):
         self.config = config or AppConfig.from_env()
         # Generation parameters come from three layered sources (see
@@ -110,13 +118,15 @@ class Agent:
         self.model_override = model.strip() if model else None
         self.external_tool_discovery: DiscoveryResult | None = external_tool_discovery
         self.mcp_discovery: McpDiscoveryResult | None = None
+        self._mcp_scope: McpRunScope | None = mcp_scope
         if tool_registry is None:
             self.external_tool_discovery = (
                 external_tool_discovery
                 if external_tool_discovery is not None
                 else self._discover_external_tools()
             )
-            self.mcp_discovery = self._discover_mcp_tools()
+            self.mcp_discovery = self._discover_mcp_tools(
+                mcp_auth, strict_mcp_auth=strict_mcp_auth)
             registry = self._build_tool_registry(
                 self._external_specs_from_discovery(
                     self.external_tool_discovery),
@@ -168,8 +178,15 @@ class Agent:
             self.prompt_file_created = True
             self.prompt_file_path = path
 
-        self._rebuild_client()
-        self.reset()
+        try:
+            self._rebuild_client()
+            self.reset()
+        except Exception:
+            scope = self._mcp_scope
+            self._mcp_scope = None
+            if scope is not None:
+                scope.close()
+            raise
 
     def _discover_external_tools(self) -> DiscoveryResult | None:
         if not self.config.user_tools_enabled:
@@ -194,21 +211,53 @@ class Agent:
             cwd=self.workspace,
         )
 
-    def _discover_mcp_tools(self) -> McpDiscoveryResult | None:
+    def _discover_mcp_tools(
+        self,
+        mcp_auth: dict[str, Any] | None = None,
+        *,
+        strict_mcp_auth: bool = False,
+    ) -> McpDiscoveryResult | None:
         if not getattr(self.config, "mcp_enabled", True):
             return None
+        if self._mcp_scope is not None:
+            return self._mcp_scope.discovery
         try:
-            return get_mcp_manager().ensure_tools(
+            scope = get_mcp_manager().open_run_scope(
+                mcp_auth or {},
                 user_dir=self.config.user_dir,
                 connect_timeout=self.config.mcp_connect_timeout,
+                strict_required=strict_mcp_auth,
             )
+        except McpConfigError:
+            # Auth/configuration failures are caller-actionable and must not
+            # silently degrade to a tool-less run.
+            raise
         except Exception as exc:  # never break agent construction
             return McpDiscoveryResult(
                 path="", error=f"MCP discovery failed: {exc}")
+        self._mcp_scope = scope
+        return scope.discovery
 
     def _rediscover_mcp_tools(self) -> McpDiscoveryResult | None:
         if not getattr(self.config, "mcp_enabled", True):
             return None
+        if self._mcp_scope is not None:
+            previous = self._mcp_scope
+            try:
+                scope = get_mcp_manager().open_run_scope(
+                    previous.auth_overrides,
+                    user_dir=self.config.user_dir,
+                    connect_timeout=self.config.mcp_connect_timeout,
+                    strict_required=previous.strict_required,
+                )
+            except McpConfigError:
+                raise
+            except Exception as exc:
+                return McpDiscoveryResult(
+                    path="", error=f"MCP reload failed: {exc}")
+            self._mcp_scope = scope
+            previous.close()
+            return scope.discovery
         try:
             return get_mcp_manager().reload(
                 user_dir=self.config.user_dir,
@@ -796,9 +845,15 @@ class Agent:
                 self._finish_run(self._run_log)
             self.shutdown_session(reason=reason)
         finally:
-            close = getattr(self.client, "close", None)
-            if callable(close):
-                close()
+            try:
+                close = getattr(self.client, "close", None)
+                if callable(close):
+                    close()
+            finally:
+                scope = getattr(self, "_mcp_scope", None)
+                self._mcp_scope = None
+                if scope is not None:
+                    scope.close()
 
     def _emit_model_select(self, source: str) -> None:
         try:

@@ -92,6 +92,8 @@ def build_agent_for_request(
     cwd: str | None = None,
     skills: list[str] | None = None,
     generation: dict | None = None,
+    mcp_auth: dict[str, Any] | None = None,
+    strict_mcp_auth: bool = False,
 ) -> Agent:
     base_cwd = cwd or os.getcwd()
     validated_skills = _validate_skills(skills or [], cwd=base_cwd)
@@ -100,12 +102,18 @@ def build_agent_for_request(
         loaded_user_skills=validated_skills,
     )
     project_context_files = [source.label for source in context_sources]
+    agent_kwargs: dict[str, Any] = {}
+    if mcp_auth:
+        agent_kwargs["mcp_auth"] = mcp_auth
+    if strict_mcp_auth:
+        agent_kwargs["strict_mcp_auth"] = True
     agent = Agent(
         profile=profile,
         model=model,
         project_context=project_context,
         project_context_files=project_context_files,
         workspace=base_cwd,
+        **agent_kwargs,
     )
     if generation:
         agent.set_generation(generation)
@@ -1278,6 +1286,7 @@ def _mcp_human_entry(entry: dict[str, Any]) -> list[str]:
         f"Transport: {entry['transport']}",
         f"Enabled:   {_yes_no(entry['enabled'])}",
         f"Status:    {entry.get('status') or 'unknown'}",
+        f"Per-run auth required: {_yes_no(entry.get('require_per_run_auth'))}",
     ]
     if entry["transport"] == "stdio":
         lines.append(
@@ -1414,6 +1423,8 @@ def _handle_mcp_command(args: argparse.Namespace) -> Result:
                 name=args.name.strip(),
                 transport=transport,
                 enabled=not args.disabled,
+                require_per_run_auth=bool(
+                    getattr(args, "require_per_run_auth", False)),
                 command=command.strip() if command else None,
                 args=tuple(args.args),
                 env=env,
@@ -1497,6 +1508,8 @@ def _handle_mcp_command(args: argparse.Namespace) -> Result:
             data["enabled"] = True
         if getattr(args, "disable", False):
             data["enabled"] = False
+        if getattr(args, "require_per_run_auth", None) is not None:
+            data["require_per_run_auth"] = args.require_per_run_auth
         try:
             updated = server_from_dict(args.name, data)
             upsert_server(updated, user_dir=config.user_dir, replace=True)
@@ -2414,6 +2427,11 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_add.add_argument(
         "--disabled", action="store_true", help="Add the server disabled")
     mcp_add.add_argument(
+        "--require-per-run-auth",
+        action="store_true",
+        help="Require per-run HTTP headers for this server (no static fallback)",
+    )
+    mcp_add.add_argument(
         "--force", action="store_true", help="Overwrite an existing server with the same name")
     mcp_add.add_argument(
         "--test", action="store_true", help="Connect to the server after adding it")
@@ -2441,6 +2459,19 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_update.add_argument("--clear-args", action="store_true")
     mcp_update.add_argument("--clear-env", action="store_true")
     mcp_update.add_argument("--clear-headers", action="store_true")
+    mcp_update.add_argument(
+        "--require-per-run-auth",
+        dest="require_per_run_auth",
+        action="store_true",
+        default=None,
+        help="Require per-run HTTP headers for this server",
+    )
+    mcp_update.add_argument(
+        "--no-require-per-run-auth",
+        dest="require_per_run_auth",
+        action="store_false",
+        help="Allow static credentials when per-run auth is omitted",
+    )
     mcp_update.add_argument(
         "--enable", action="store_true", help="Enable the server")
     mcp_update.add_argument(

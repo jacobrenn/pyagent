@@ -5294,6 +5294,49 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(req.headers["Authorization"], "Bearer server-secret")
         self.assertIn("multipart/form-data", req.headers["Content-type"])
 
+    def test_mcp_auth_is_explicitly_sent_by_all_run_helpers(self) -> None:
+        from pyagent.client import PyAgentClient
+
+        auth = {"unifi": {"headers": {"Authorization": "Bearer user-token"}}}
+        run_payload = json.dumps({
+            "response": "ok", "profile": "p", "provider": "ollama",
+            "model": "m", "messages": [], "context_files": [],
+        })
+        agent_payload = json.dumps({
+            "response": "ok", "profile": "p", "provider": "ollama",
+            "model": "m", "messages": [], "context_files": [],
+            "agent": "reviewer", "revision": 1,
+        })
+        stream_body = 'event: done\ndata: {"type":"done"}\n\n'
+
+        def request_body(mock_urlopen):
+            return json.loads(mock_urlopen.call_args.args[0].data.decode("utf-8"))
+
+        with mock.patch("pyagent.client.request.urlopen",
+                        return_value=_FakeUrlOpenResponse(run_payload)) as urlopen:
+            PyAgentClient().run("Hi", mcp_auth=auth)
+        self.assertEqual(request_body(urlopen)["mcp_auth"], auth)
+
+        with mock.patch("pyagent.client.request.urlopen",
+                        return_value=_FakeStreamingResponse(stream_body)) as urlopen:
+            list(PyAgentClient().stream_run("Hi", mcp_auth=auth))
+        self.assertEqual(request_body(urlopen)["mcp_auth"], auth)
+
+        with mock.patch("pyagent.client.request.urlopen",
+                        return_value=_FakeUrlOpenResponse(agent_payload)) as urlopen:
+            PyAgentClient().run_agent("reviewer", "Hi", mcp_auth=auth)
+        self.assertEqual(request_body(urlopen)["mcp_auth"], auth)
+
+        with mock.patch("pyagent.client.request.urlopen",
+                        return_value=_FakeStreamingResponse(stream_body)) as urlopen:
+            list(PyAgentClient().stream_agent("reviewer", "Hi", mcp_auth=auth))
+        self.assertEqual(request_body(urlopen)["mcp_auth"], auth)
+
+        with mock.patch("pyagent.client.request.urlopen",
+                        return_value=_FakeUrlOpenResponse('{"valid": true}')) as urlopen:
+            PyAgentClient().validate_agent("reviewer", mcp_auth=auth)
+        self.assertEqual(request_body(urlopen)["mcp_auth"], auth)
+
     def test_stream_run_parses_sse_and_closes_response(self) -> None:
         from pyagent.client import PyAgentClient
 

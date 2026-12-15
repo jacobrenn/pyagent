@@ -144,6 +144,18 @@ Test:
 - context/status reporting where practical
 - truncation or size-limit behavior if changed
 
+### Per-run MCP authentication changes
+
+Extend `test_mcp.py` for per-run HTTP MCP auth:
+
+- `require_per_run_auth` config round-trip, stdio rejection, and header-override expansion/fingerprint behavior
+- ephemeral per-user tool discovery (`tools/list` filtered by the caller's token), identity on tool calls, and no entries in the global session pool
+- required-auth fail-closed behavior, optional static fallback only when auth is absent, and no fallback after rejected user credentials
+- concurrent Ana/Ben runs against one HTTP MCP server with different tool sets and tokens
+- all four API run routes, named-agent validation/build, resume parameter passing, and Python client payload shape
+- token absence from API responses, SSE, JSONL run logs, checkpoints, validation errors, and files under the user directory
+- owner-task teardown for ephemeral HTTP sessions; close must be idempotent and must not emit cross-task cancel-scope errors
+
 ## UI testing guidance
 
 The current automated tests are stronger for logic than for full TUI behavior.

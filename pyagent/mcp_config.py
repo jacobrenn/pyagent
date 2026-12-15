@@ -80,6 +80,7 @@ class McpServerConfig:
     name: str
     transport: str  # "stdio" | "http"
     enabled: bool = True
+    require_per_run_auth: bool = False
     # stdio
     command: str | None = None
     args: tuple[str, ...] = ()
@@ -121,6 +122,7 @@ class ResolvedServer:
     headers: Mapping[str, str]
     fingerprint: str
     missing_env: tuple[str, ...]
+    ephemeral: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -190,10 +192,62 @@ def _expand_mapping(
 def resolve_server(
     server: McpServerConfig,
     environ: Mapping[str, str] | None = None,
+    *,
+    header_overrides: Mapping[str, str] | None = None,
+    include_static_headers: bool = True,
 ) -> ResolvedServer:
-    """Expand ``${VAR}`` references and compute a stable fingerprint."""
+    """Expand ``${VAR}`` references and compute a stable fingerprint.
+
+    ``header_overrides`` are literal per-run HTTP headers. They replace
+    same-named static headers (case-insensitively) before static expansion, so
+    an overridden ``${MISSING}`` value cannot make the server unusable. The
+    resulting session is marked ephemeral and its credential values are never
+    included in the fingerprint.
+    """
     env_source = os.environ if environ is None else environ
     missing: list[str] = []
+    ephemeral = header_overrides is not None
+
+    if ephemeral:
+        if server.transport != TRANSPORT_HTTP:
+            raise McpConfigError(
+                f"Server {server.name!r}: per-run auth is only supported for HTTP servers."
+            )
+        if not isinstance(header_overrides, Mapping):
+            raise McpConfigError(
+                f"Server {server.name!r}: per-run headers must be an object.")
+        overrides = {}
+        seen_header_names: set[str] = set()
+        for raw_name, raw_value in header_overrides.items():
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                raise McpConfigError(
+                    f"Server {server.name!r}: per-run header names must be non-empty strings."
+                )
+            if not isinstance(raw_value, str):
+                raise McpConfigError(
+                    f"Server {server.name!r}: per-run header {raw_name!r} must be a string."
+                )
+            if "\n" in raw_name or "\r" in raw_name or "\n" in raw_value or "\r" in raw_value:
+                raise McpConfigError(
+                    f"Server {server.name!r}: per-run headers may not contain newlines."
+                )
+            lowered = raw_name.lower()
+            if lowered in seen_header_names:
+                raise McpConfigError(
+                    f"Server {server.name!r}: duplicate per-run header {raw_name!r}."
+                )
+            seen_header_names.add(lowered)
+            overrides[raw_name] = raw_value
+        override_names = {name.lower() for name in overrides}
+        static_headers = {
+            key: value for key, value in server.headers.items()
+            if key.lower() not in override_names
+        }
+    else:
+        overrides = {}
+        static_headers = dict(server.headers)
+    if not include_static_headers:
+        static_headers = {}
 
     command = _expand_string(server.command, env_source,
                              missing) if server.command else None
@@ -204,8 +258,14 @@ def resolve_server(
                          missing) if server.cwd else None
     url = _expand_string(server.url, env_source,
                          missing) if server.url else None
-    headers = _expand_mapping(server.headers, env_source, missing)
+    headers = _expand_mapping(static_headers, env_source, missing)
+    headers.update(overrides)
 
+    if ephemeral:
+        # Never derive a persistent fingerprint from per-user credentials.
+        fingerprint_headers: Any = sorted(headers)
+    else:
+        fingerprint_headers = headers
     fingerprint_src = json.dumps(
         {
             "transport": server.transport,
@@ -214,7 +274,7 @@ def resolve_server(
             "env": env,
             "cwd": cwd,
             "url": url,
-            "headers": headers,
+            "headers": fingerprint_headers,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -232,6 +292,7 @@ def resolve_server(
         headers=headers,
         fingerprint=fingerprint,
         missing_env=tuple(missing),
+        ephemeral=ephemeral,
     )
 
 
@@ -358,8 +419,29 @@ def _server_from_dict(name: str, data: Any) -> McpServerConfig:
                 f"Server {name!r}: 'url' must start with http:// or https://."
             )
 
+    require_per_run_auth = data.get("require_per_run_auth", False)
+    if not isinstance(require_per_run_auth, bool):
+        raise McpConfigError(
+            f"Server {name!r}: 'require_per_run_auth' must be a boolean.")
+    if require_per_run_auth and transport != TRANSPORT_HTTP:
+        raise McpConfigError(
+            f"Server {name!r}: 'require_per_run_auth' is only supported for HTTP servers."
+        )
+    if require_per_run_auth:
+        parsed_url = urlsplit((url or "").strip())
+        if (
+            parsed_url.username or parsed_url.password
+            or parsed_url.query or parsed_url.fragment
+        ):
+            raise McpConfigError(
+                f"Server {name!r}: URLs with credentials, query parameters, or "
+                "fragments cannot be used with 'require_per_run_auth'; pass "
+                "per-run headers instead."
+            )
+
     known = {
-        "transport", "enabled", "command", "args", "env", "cwd", "url", "headers",
+        "transport", "enabled", "require_per_run_auth",
+        "command", "args", "env", "cwd", "url", "headers",
     }
     extra = {key: value for key, value in data.items() if key not in known}
 
@@ -371,6 +453,7 @@ def _server_from_dict(name: str, data: Any) -> McpServerConfig:
         name=name,
         transport=transport,
         enabled=enabled,
+        require_per_run_auth=require_per_run_auth,
         command=command.strip() if isinstance(command, str) else None,
         args=_expect_str_list(data.get("args"), "args", name),
         env=_expect_str_map(data.get("env"), "env", name),
@@ -457,6 +540,7 @@ def server_from_dict(name: str, data: Mapping[str, Any]) -> McpServerConfig:
 def _server_to_dict(server: McpServerConfig) -> dict[str, Any]:
     data: dict[str, Any] = dict(server.extra)
     data["enabled"] = server.enabled
+    data["require_per_run_auth"] = server.require_per_run_auth
     if server.transport == TRANSPORT_STDIO:
         data["command"] = server.command
         if server.args:
@@ -605,6 +689,7 @@ def redacted_server_dict(server: McpServerConfig) -> dict[str, Any]:
         "name": server.name,
         "transport": server.transport,
         "enabled": server.enabled,
+        "require_per_run_auth": server.require_per_run_auth,
     }
     if server.transport == TRANSPORT_STDIO:
         data["command"] = server.command

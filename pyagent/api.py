@@ -64,6 +64,8 @@ from .webui import INDEX_FILE as _WEB_UI_INDEX_FILE
 
 try:
     from fastapi import FastAPI, HTTPException, Query, Request, Response
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.exceptions import RequestValidationError
     from fastapi.responses import (
         FileResponse,
         HTMLResponse,
@@ -72,12 +74,21 @@ try:
         StreamingResponse,
     )
     from fastapi.staticfiles import StaticFiles
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, Field, SecretStr
 except ImportError as exc:  # pragma: no cover - exercised via CLI guard
     raise RuntimeError(
         "FastAPI support is not installed. Install `pyagent-harness[api]` "
         "or install `fastapi` and `uvicorn` to use `pyagent serve`."
     ) from exc
+
+
+class McpServerAuthRequest(BaseModel):
+    """Per-run HTTP headers for one configured MCP server."""
+
+    headers: dict[str, SecretStr] = Field(default_factory=dict)
+
+    class Config:
+        extra = "forbid"
 
 
 class ChatRequest(BaseModel):
@@ -89,6 +100,7 @@ class ChatRequest(BaseModel):
     cwd: str | None = None
     skills: list[str] = Field(default_factory=list)
     generation: dict[str, Any] | None = None
+    mcp_auth: dict[str, McpServerAuthRequest] = Field(default_factory=dict)
 
 
 class ChatResponse(BaseModel):
@@ -178,6 +190,11 @@ class AgentDefinitionRunRequest(StrictRequestModel):
     revision: int | None = None
     cwd: str | None = None
     generation: dict[str, Any] | None = None
+    mcp_auth: dict[str, McpServerAuthRequest] = Field(default_factory=dict)
+
+
+class AgentDefinitionValidateRequest(StrictRequestModel):
+    mcp_auth: dict[str, McpServerAuthRequest] = Field(default_factory=dict)
 
 
 class AgentDefinitionRunResponse(ChatResponse):
@@ -402,6 +419,7 @@ class McpServerRequest(StrictRequestModel):
     url: str | None = None
     headers: dict[str, str] | None = None
     enabled: bool | None = None
+    require_per_run_auth: bool | None = None
 
 
 class McpServerCreateRequest(McpServerRequest):
@@ -412,6 +430,7 @@ class McpServerEntry(BaseModel):
     name: str
     transport: str
     enabled: bool
+    require_per_run_auth: bool = False
     command: str | None = None
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
@@ -517,6 +536,27 @@ def _has_valid_server_api_key(header: str | None, expected: str) -> bool:
         return False
     return secrets.compare_digest(
         supplied.encode("utf-8"), expected.encode("utf-8")
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Keep request-body secrets out of validation error responses."""
+    errors = []
+    for error in exc.errors():
+        cleaned = {
+            key: value for key, value in error.items()
+            if key not in {"input", "ctx"}
+        }
+        location = cleaned.get("loc", ())
+        if "mcp_auth" in location:
+            cleaned["msg"] = "Invalid MCP authentication payload."
+        errors.append(cleaned)
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(errors)},
     )
 
 
@@ -900,6 +940,52 @@ def _apply_request_generation(agent: Any, request: Any):
     return agent
 
 
+def _mcp_auth_payload(request: Any) -> dict[str, dict[str, dict[str, str]]]:
+    """Extract secret header values from a request without logging them."""
+    raw = getattr(request, "mcp_auth", None) or {}
+    payload: dict[str, dict[str, dict[str, str]]] = {}
+    for server, auth in raw.items():
+        if isinstance(auth, dict):
+            headers_raw = auth.get("headers", {})
+        else:
+            headers_raw = getattr(auth, "headers", {})
+        headers: dict[str, str] = {}
+        for header_name, value in (headers_raw or {}).items():
+            if isinstance(value, SecretStr):
+                headers[str(header_name)] = value.get_secret_value()
+            else:
+                headers[str(header_name)] = value
+        payload[str(server)] = {"headers": headers}
+    return payload
+
+
+def _enforce_required_mcp_auth(mcp_auth: dict[str, Any]) -> None:
+    """Fail before execution when a required per-run auth server is omitted."""
+    from .mcp_config import McpConfigError, load_mcp_config
+
+    config = AppConfig.from_env()
+    if not getattr(config, "mcp_enabled", True):
+        return
+    try:
+        parsed = load_mcp_config(user_dir=config.user_dir)
+    except McpConfigError:
+        # Normal agent construction reports malformed configuration.
+        return
+    missing = [
+        server.name for server in parsed.servers
+        if server.enabled and server.require_per_run_auth
+        and server.name not in mcp_auth
+    ]
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "MCP server(s) require per-run authentication: "
+                + ", ".join(missing)
+            ),
+        )
+
+
 def _prepare_request_agent(request, *, name: str | None = None):
     """Construct history OR restore a checkpoint; never mix the two modes."""
     from .agent_definitions import AgentDefinitionError, build_agent_from_definition
@@ -908,16 +994,26 @@ def _prepare_request_agent(request, *, name: str | None = None):
     from .session_store import SessionError, SessionNotFoundError
 
     agent = None
+    mcp_auth = _mcp_auth_payload(request)
+    _enforce_required_mcp_auth(mcp_auth)
+    auth_kwargs: dict[str, Any] = {}
+    if mcp_auth:
+        auth_kwargs = {"mcp_auth": mcp_auth, "strict_mcp_auth": True}
     try:
         if request.resume_from_run_id is None:
             extra = {}
             if name is None:
                 agent = build_agent_for_request(
                     profile=request.profile, model=request.model,
-                    cwd=request.cwd, skills=request.skills)
+                    cwd=request.cwd, skills=request.skills,
+                    **auth_kwargs)
             else:
                 agent, definition, _ = build_agent_from_definition(
-                    name, revision=request.revision, cwd=request.cwd)
+                    name,
+                    revision=request.revision,
+                    cwd=request.cwd,
+                    **auth_kwargs,
+                )
                 extra = {"agent": definition.name,
                          "revision": definition.revision}
             agent.load_messages(request.messages)
@@ -948,6 +1044,7 @@ def _prepare_request_agent(request, *, name: str | None = None):
             profile=request.profile if name is None else None,
             model=request.model if name is None else None,
             cwd=request.cwd if name is None else None,
+            **auth_kwargs,
         )
         agent = restored.agent
         agent = _apply_request_generation(agent, request)
@@ -1136,6 +1233,7 @@ def delete_agent_definition(name: str) -> ResourceActionResponse:
 )
 def validate_stored_agent_definition(
     name: str,
+    request: AgentDefinitionValidateRequest | None = None,
     revision: int | None = None,
     cwd: str | None = None,
 ) -> AgentDefinitionValidationResponse:
@@ -1149,7 +1247,12 @@ def validate_stored_agent_definition(
         definition = AgentDefinitionStore().get(name, revision=revision)
     except AgentDefinitionError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    result = validate_agent_definition(definition, cwd=cwd)
+    result = validate_agent_definition(
+        definition,
+        cwd=cwd,
+        mcp_auth=_mcp_auth_payload(request),
+        strict_mcp_auth=True,
+    )
     return AgentDefinitionValidationResponse(
         name=definition.name,
         revision=definition.revision,
@@ -1457,7 +1560,10 @@ def update_mcp_server(name: str, request: McpServerRequest) -> McpServerEntry:
         raise HTTPException(
             status_code=404, detail=f"No MCP server named {name!r}.")
     data = server_to_dict(existing)
-    for field_name in ("command", "args", "env", "cwd", "url", "headers", "enabled"):
+    for field_name in (
+        "command", "args", "env", "cwd", "url", "headers", "enabled",
+        "require_per_run_auth",
+    ):
         if field_name in request.model_fields_set:
             value = getattr(request, field_name)
             if value is None:

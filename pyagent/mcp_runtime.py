@@ -19,6 +19,7 @@ a dead server does not stall every tool listing.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future as ConcurrentFuture
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 import atexit
@@ -26,7 +27,7 @@ import json
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from .mcp_config import (
     ResolvedServer,
@@ -47,6 +48,81 @@ MAX_TOOLS_PER_SERVER = 512
 CLOSE_TIMEOUT = 10.0
 
 SOURCE_PREFIX = "mcp:"
+
+McpAuthOverrides = Mapping[str, Mapping[str, str]]
+
+
+def _secret_values(overrides: McpAuthOverrides) -> tuple[str, ...]:
+    """Collect literal per-run header values for exact-output redaction."""
+    secrets: set[str] = set()
+    for headers in overrides.values():
+        for value in headers.values():
+            if not isinstance(value, str) or not value:
+                continue
+            secrets.add(value)
+            # Bearer/Basic credentials are often echoed without the scheme.
+            scheme, separator, credential = value.partition(" ")
+            if separator and credential:
+                secrets.add(credential)
+    return tuple(sorted(secrets, key=len, reverse=True))
+
+
+def _redact_text(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "********")
+    return text
+
+
+def normalize_auth_overrides(raw: Any) -> dict[str, dict[str, str]]:
+    """Validate the per-run ``mcp_auth`` shape without echoing secrets."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise McpConfigError("mcp_auth must be an object keyed by MCP server name.")
+    normalized: dict[str, dict[str, str]] = {}
+    for raw_server, raw_spec in raw.items():
+        if not isinstance(raw_server, str) or not raw_server.strip():
+            raise McpConfigError("mcp_auth server names must be non-empty strings.")
+        server = raw_server.strip()
+        if not isinstance(raw_spec, Mapping):
+            raise McpConfigError(
+                f"mcp_auth for server {server!r} must be an object with a 'headers' object."
+            )
+        unknown = set(raw_spec) - {"headers"}
+        if unknown:
+            raise McpConfigError(
+                f"mcp_auth for server {server!r} only supports the 'headers' field."
+            )
+        headers_raw = raw_spec.get("headers")
+        if not isinstance(headers_raw, Mapping) or not headers_raw:
+            raise McpConfigError(
+                f"mcp_auth for server {server!r} requires a non-empty 'headers' object."
+            )
+        headers: dict[str, str] = {}
+        seen_header_names: set[str] = set()
+        for raw_name, raw_value in headers_raw.items():
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                raise McpConfigError(
+                    f"mcp_auth for server {server!r} has an invalid header name."
+                )
+            if not isinstance(raw_value, str):
+                raise McpConfigError(
+                    f"mcp_auth for server {server!r} header {raw_name!r} must be a string."
+                )
+            if "\n" in raw_name or "\r" in raw_name or "\n" in raw_value or "\r" in raw_value:
+                raise McpConfigError(
+                    f"mcp_auth for server {server!r} headers may not contain newlines."
+                )
+            lowered = raw_name.lower()
+            if lowered in seen_header_names:
+                raise McpConfigError(
+                    f"mcp_auth for server {server!r} has duplicate header {raw_name!r}."
+                )
+            seen_header_names.add(lowered)
+            headers[raw_name] = raw_value
+        normalized[server] = headers
+    return normalized
 
 
 # ---------------------------------------------------------------------------
@@ -100,17 +176,32 @@ class McpDiscoveryResult:
 class McpToolHandler:
     """Sync callable registered with the tool registry."""
 
-    def __init__(self, manager: "McpManager", fingerprint: str, server: str, tool: str):
+    def __init__(
+        self,
+        manager: "McpManager",
+        fingerprint: str,
+        server: str,
+        tool: str,
+        *,
+        entry: "_SessionEntry | None" = None,
+        redactor: Callable[[str], str] | None = None,
+    ):
         self._manager = manager
         self.fingerprint = fingerprint
         self.server = server
         self.tool = tool
+        self._entry = entry
+        self._redactor = redactor
         # Surfaced as the registry's ``source`` for listings.
         self.script_path = f"{SOURCE_PREFIX}{server}"
 
     def __call__(self, **arguments: Any) -> str:
         args = arguments if isinstance(arguments, dict) else {}
-        return self._manager.call_tool(self.fingerprint, self.tool, args)
+        if self._entry is not None:
+            result = self._manager.call_tool_entry(self._entry, self.tool, args)
+        else:
+            result = self._manager.call_tool(self.fingerprint, self.tool, args)
+        return self._redactor(result) if self._redactor is not None else result
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +216,55 @@ class _SessionEntry:
     stack: AsyncExitStack
     session: Any
     raw_tools: list[Any]
+
+
+@dataclass
+class McpRunScope:
+    """Per-run credentials and ephemeral MCP sessions.
+
+    Never stored in the process-wide session pool. ``close()`` is idempotent
+    and is called by the owning Agent on every exit path.
+    """
+
+    manager: "McpManager"
+    entries: dict[str, _SessionEntry] = field(repr=False)
+    discovery: McpDiscoveryResult
+    auth_overrides: dict[str, dict[str, dict[str, str]]] = field(repr=False)
+    secrets: tuple[str, ...] = field(repr=False)
+    strict_required: bool
+    user_dir: str | None = field(repr=False)
+    path: str | None = field(repr=False)
+    connect_timeout: float
+    owner_done: ConcurrentFuture | None = field(default=None, repr=False)
+    close_event: Any = field(default=None, repr=False)
+    loop: Any = field(default=None, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            entries = list(self.entries.values())
+            self.entries.clear()
+            event = self.close_event
+            loop = self.loop
+            done = self.owner_done
+        # Ephemeral HTTP sessions are owned by one long-lived task so their
+        # anyio cancel scopes close in the task that opened them.
+        if event is not None and loop is not None:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except Exception:
+                pass
+        if done is not None:
+            try:
+                done.result(CLOSE_TIMEOUT)
+            except Exception:
+                pass
+        elif entries:
+            self.manager._close_entries(entries)
 
 
 def _render_content(blocks: Any) -> str:
@@ -274,8 +414,15 @@ class McpManager:
         user_dir: str | None = None,
         path: str | None = None,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
+        include_servers: set[str] | None = None,
     ) -> McpDiscoveryResult:
-        """Return specs for all enabled servers, connecting as needed."""
+        """Return specs for enabled servers, connecting as needed.
+
+        ``include_servers`` limits discovery to a subset and, importantly, does
+        not prune pooled sessions belonging to other servers. Full static
+        discovery skips servers marked ``require_per_run_auth`` so their
+        configured default credentials can never be used implicitly.
+        """
         with self._lock:
             self._set_log_dir(user_dir)
             try:
@@ -286,8 +433,21 @@ class McpManager:
                     error=str(exc),
                 )
 
-            enabled = [s for s in config.servers if s.enabled]
-            disabled = [s for s in config.servers if not s.enabled]
+            if include_servers is None:
+                selected = list(config.servers)
+                skipped_required = {
+                    s.name for s in selected
+                    if s.enabled and s.require_per_run_auth
+                }
+            else:
+                selected = [
+                    s for s in config.servers if s.name in include_servers]
+                skipped_required = set()
+            enabled = [
+                s for s in selected
+                if s.enabled and s.name not in skipped_required
+            ]
+            disabled = [s for s in selected if not s.enabled]
             resolved: list[ResolvedServer] = []
             pre_errors: dict[str, str] = {}
             for server in enabled:
@@ -300,8 +460,10 @@ class McpManager:
                 else:
                     resolved.append(res)
 
-            # Drop sessions whose fingerprint is no longer configured.
-            self._prune_locked({res.fingerprint for res in resolved})
+            # A partial discovery (used by per-run auth scopes) must not evict
+            # pooled sessions belonging to other configurations or users.
+            if include_servers is None:
+                self._prune_locked({res.fingerprint for res in resolved})
 
             # Attach cached failures that are still fresh.
             now = time.monotonic()
@@ -321,7 +483,7 @@ class McpManager:
 
             servers: list[McpServerStatus] = []
             specs: list[ToolSpec] = []
-            for server in config.servers:
+            for server in selected:
                 if not server.enabled:
                     servers.append(
                         McpServerStatus(
@@ -329,6 +491,20 @@ class McpManager:
                             transport=server.transport,
                             enabled=False,
                             status="disabled",
+                        )
+                    )
+                    continue
+                if server.name in skipped_required:
+                    servers.append(
+                        McpServerStatus(
+                            name=server.name,
+                            transport=server.transport,
+                            enabled=True,
+                            status="error",
+                            error=(
+                                "Server requires per-run authentication; "
+                                "static credentials are not used."
+                            ),
                         )
                     )
                     continue
@@ -374,6 +550,280 @@ class McpManager:
 
             return McpDiscoveryResult(path=str(config.path), servers=servers, specs=specs)
 
+    def open_run_scope(
+        self,
+        auth_overrides: McpAuthOverrides | None = None,
+        *,
+        user_dir: str | None = None,
+        path: str | None = None,
+        connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
+        strict_required: bool = False,
+    ) -> McpRunScope:
+        """Open isolated MCP sessions for one run's user credentials.
+
+        Static servers keep using the process-wide pool. Servers named in
+        ``auth_overrides`` are connected ephemerally with literal per-run
+        headers and are never inserted into that pool.
+        """
+        overrides = normalize_auth_overrides(auth_overrides)
+        config = load_mcp_config(path, user_dir=user_dir)
+        by_name = {server.name: server for server in config.servers}
+
+        for name in overrides:
+            server = by_name.get(name)
+            if server is None:
+                raise McpConfigError(
+                    f"mcp_auth references unknown MCP server {name!r}.")
+            if not server.enabled:
+                raise McpConfigError(
+                    f"mcp_auth references disabled MCP server {name!r}.")
+            if server.transport != "http":
+                raise McpConfigError(
+                    f"MCP server {name!r}: per-run auth is only supported for HTTP servers."
+                )
+
+        required_missing = [
+            server.name for server in config.servers
+            if server.enabled and server.require_per_run_auth
+            and server.name not in overrides
+        ]
+        if required_missing and strict_required:
+            raise McpConfigError(
+                "MCP server(s) require per-run authentication: "
+                + ", ".join(required_missing)
+            )
+
+        static_names = {
+            server.name for server in config.servers
+            if server.enabled
+            and not server.require_per_run_auth
+            and server.name not in overrides
+        }
+        if not overrides:
+            # Preserve the normal full-discovery/prune behavior for static
+            # configurations. Required-auth servers are skipped there.
+            static_discovery = self.ensure_tools(
+                user_dir=user_dir,
+                path=path,
+                connect_timeout=connect_timeout,
+            )
+        else:
+            static_discovery = (
+                self.ensure_tools(
+                    user_dir=user_dir,
+                    path=path,
+                    connect_timeout=connect_timeout,
+                    include_servers=static_names,
+                )
+                if static_names else McpDiscoveryResult(path=str(config.path))
+            )
+
+        secrets = _secret_values(overrides)
+        redactor = lambda text: _redact_text(text, secrets)
+        entries: dict[str, _SessionEntry] = {}
+        resolved: list[ResolvedServer] = []
+        for name, headers in overrides.items():
+            server = by_name[name]
+            try:
+                item = resolve_server(
+                    server,
+                    header_overrides=headers,
+                    include_static_headers=not server.require_per_run_auth,
+                )
+            except Exception as exc:
+                raise McpConfigError(
+                    redactor(
+                        f"Could not configure per-run auth for MCP server {name!r}: {exc}"
+                    )
+                ) from exc
+            if item.missing_env:
+                raise McpConfigError(
+                    f"MCP server {name!r} is missing environment variable(s): "
+                    + ", ".join(item.missing_env)
+                )
+            resolved.append(item)
+
+        owner_done = None
+        close_event = None
+        owner_loop = None
+        if resolved:
+            entries, errors, owner_done, close_event, owner_loop = (
+                self._open_ephemeral(resolved, connect_timeout)
+            )
+            if errors:
+                details = "; ".join(
+                    f"{name}: {redactor(message)}"
+                    for name, message in sorted(errors.items())
+                )
+                raise McpConfigError(
+                    "Per-run MCP authentication failed: " + details)
+
+        def _abort_owner() -> None:
+            if close_event is not None and owner_loop is not None:
+                try:
+                    owner_loop.call_soon_threadsafe(close_event.set)
+                except Exception:
+                    pass
+            if owner_done is not None:
+                try:
+                    owner_done.result(CLOSE_TIMEOUT)
+                except Exception:
+                    pass
+            elif entries:
+                self._close_entries(list(entries.values()))
+
+        try:
+            specs: list[ToolSpec] = []
+            statuses: dict[str, McpServerStatus] = {}
+            for name, entry in entries.items():
+                server_specs = _specs_for_entry(
+                    self, entry, scoped=True, redactor=redactor)
+                specs.extend(server_specs)
+                statuses[name] = McpServerStatus(
+                    name=name,
+                    transport=entry.server.transport,
+                    enabled=True,
+                    status="ok",
+                    tool_count=len(server_specs),
+                    tool_names=[spec.name for spec in server_specs],
+                )
+
+            for name in required_missing:
+                server = by_name[name]
+                statuses[name] = McpServerStatus(
+                    name=name,
+                    transport=server.transport,
+                    enabled=True,
+                    status="error",
+                    error=(
+                        "Server requires per-run authentication; "
+                        "static credentials are not used."
+                    ),
+                )
+            for status in static_discovery.servers:
+                statuses[status.name] = status
+            for server in config.servers:
+                if not server.enabled:
+                    statuses[server.name] = McpServerStatus(
+                        name=server.name,
+                        transport=server.transport,
+                        enabled=False,
+                        status="disabled",
+                    )
+
+            discovery = McpDiscoveryResult(
+                path=str(config.path),
+                servers=[
+                    statuses[server.name] for server in config.servers
+                    if server.name in statuses
+                ],
+                specs=[*static_discovery.specs, *specs],
+            )
+        except BaseException:
+            _abort_owner()
+            raise
+        return McpRunScope(
+            manager=self,
+            entries=entries,
+            discovery=discovery,
+            auth_overrides={
+                name: {"headers": dict(headers)}
+                for name, headers in overrides.items()
+            },
+            secrets=secrets,
+            strict_required=strict_required,
+            user_dir=user_dir,
+            path=path,
+            connect_timeout=connect_timeout,
+            owner_done=owner_done,
+            close_event=close_event,
+            loop=owner_loop,
+        )
+
+    def _open_ephemeral(
+        self,
+        resolved: list[ResolvedServer],
+        timeout: float,
+    ) -> tuple[
+        dict[str, _SessionEntry],
+        dict[str, str],
+        ConcurrentFuture | None,
+        Any,
+        Any,
+    ]:
+        """Open per-run sessions in one long-lived owner task.
+
+        The MCP SDK's HTTP transport uses anyio cancel scopes, which must be
+        closed in the same task that opened them. Keeping the owner task alive
+        until the scope closes avoids cross-task teardown errors.
+        """
+        ready: ConcurrentFuture = ConcurrentFuture()
+
+        async def _owner() -> None:
+            entries: dict[str, _SessionEntry] = {}
+            errors: dict[str, str] = {}
+            try:
+                async with AsyncExitStack() as stack:
+                    for res in resolved:
+                        try:
+                            entry = await asyncio.wait_for(
+                                self._connect_one(res, stack=stack),
+                                timeout=timeout,
+                            )
+                            entries[res.config.name] = entry
+                        except Exception as exc:  # redacted by caller
+                            errors[res.config.name] = _format_connect_error(exc)
+                            break
+                    if errors:
+                        if not ready.done():
+                            ready.set_result(({}, errors, None, None))
+                        return
+                    close_event = asyncio.Event()
+                    if not ready.done():
+                        ready.set_result(
+                            (entries, {}, close_event, loop)
+                        )
+                    await close_event.wait()
+            except Exception as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+
+        with self._lock:
+            loop = self._ensure_loop_locked()
+        done = asyncio.run_coroutine_threadsafe(_owner(), loop)
+        total_timeout = max(timeout * max(1, len(resolved)) * 2, timeout + 5.0)
+        try:
+            entries, errors, close_event, owner_loop = ready.result(
+                total_timeout)
+        except Exception as exc:
+            done.cancel()
+            try:
+                done.result(CLOSE_TIMEOUT)
+            except Exception:
+                pass
+            return {}, {"mcp": f"Timed out connecting to MCP server(s): {exc}"}, None, None, None
+        if errors:
+            try:
+                done.result(CLOSE_TIMEOUT)
+            except Exception:
+                pass
+            return {}, errors, None, None, None
+        return entries, {}, done, close_event, owner_loop
+
+    def _close_entries(self, entries: list[_SessionEntry]) -> None:
+        if not entries:
+            return
+        with self._lock:
+            loop = self._loop
+        if loop is None or not loop.is_running():
+            return
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self._aclose_entries(entries), loop)
+            future.result(CLOSE_TIMEOUT)
+        except Exception:
+            pass
+
     def _connect_pending(self, pending: list[ResolvedServer], timeout: float) -> None:
         async def _gather() -> list[tuple[ResolvedServer, _SessionEntry | None, str | None]]:
             async def _one(res: ResolvedServer):
@@ -412,7 +862,12 @@ class McpManager:
                     error or "Failed to start MCP server.",
                 )
 
-    async def _connect_one(self, res: ResolvedServer) -> _SessionEntry:
+    async def _connect_one(
+        self,
+        res: ResolvedServer,
+        *,
+        stack: AsyncExitStack | None = None,
+    ) -> _SessionEntry:
         try:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import get_default_environment, stdio_client
@@ -422,7 +877,9 @@ class McpManager:
                 "Reinstall pyagent-harness (mcp is a core dependency)."
             ) from exc
 
-        stack = AsyncExitStack()
+        owns_stack = stack is None
+        if stack is None:
+            stack = AsyncExitStack()
         try:
             if res.transport == "stdio":
                 env = {**get_default_environment(), **dict(res.env)}
@@ -453,8 +910,9 @@ class McpManager:
                 raw_tools=raw_tools,
             )
         except BaseException:
-            with suppress(Exception):
-                await stack.aclose()
+            if owns_stack:
+                with suppress(Exception):
+                    await stack.aclose()
             raise
 
     async def _enter_http_transport(self, stack: AsyncExitStack, res: ResolvedServer):
@@ -530,7 +988,18 @@ class McpManager:
                 "Error: MCP server session is not available (config changed or "
                 "server failed). Run `/mcp reload` or `pyagent mcp list` to check server status."
             )
+        return self.call_tool_entry(
+            entry, tool, arguments, timeout=timeout)
 
+    def call_tool_entry(
+        self,
+        entry: _SessionEntry,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        timeout: float = DEFAULT_CALL_TIMEOUT,
+    ) -> str:
+        """Call a tool on a specific session, including an ephemeral one."""
         async def _call() -> Any:
             return await asyncio.wait_for(
                 entry.session.call_tool(tool, arguments or {}),
@@ -564,6 +1033,15 @@ class McpManager:
             return {"server": name, "ok": False, "error": f"No MCP server named {name!r} is configured."}
         if not server.enabled:
             return {"server": name, "ok": False, "error": f"Server {name!r} is disabled."}
+        if server.require_per_run_auth:
+            return {
+                "server": name,
+                "ok": False,
+                "error": (
+                    "Server requires per-run authentication; "
+                    "test it through an authenticated run instead."
+                ),
+            }
         self._set_log_dir(user_dir)
         res = resolve_server(server)
         if res.missing_env:
@@ -648,7 +1126,13 @@ def _close_quietly(stream) -> None:
         stream.close()
 
 
-def _specs_for_entry(manager: McpManager, entry: _SessionEntry) -> list[ToolSpec]:
+def _specs_for_entry(
+    manager: McpManager,
+    entry: _SessionEntry,
+    *,
+    scoped: bool = False,
+    redactor: Callable[[str], str] | None = None,
+) -> list[ToolSpec]:
     specs: list[ToolSpec] = []
     seen: set[str] = set()
     for tool in entry.raw_tools:
@@ -668,7 +1152,13 @@ def _specs_for_entry(manager: McpManager, entry: _SessionEntry) -> list[ToolSpec
                 description=f"[MCP: {entry.name}] {description}",
                 parameters=schema,
                 handler=McpToolHandler(
-                    manager, entry.fingerprint, entry.name, raw_name),
+                    manager,
+                    entry.fingerprint,
+                    entry.name,
+                    raw_name,
+                    entry=entry if scoped else None,
+                    redactor=redactor,
+                ),
             )
         )
     return specs

@@ -213,6 +213,7 @@ class PyAgentClient:
         skills: list[str] | None = None,
         resume_from_run_id: str | None = None,
         generation: dict | None = None,
+        mcp_auth: dict[str, Any] | None = None,
     ) -> RunResponse:
         """Run a single agent turn and return the final response.
 
@@ -240,6 +241,9 @@ class PyAgentClient:
             generation: Optional per-run generation (sampling) overrides, e.g.
                 ``{"temperature": 0.2}``. ``null`` values unset a session-set key;
                 unspecified keys fall back to the agent definition and profile.
+            mcp_auth: Optional per-run MCP HTTP headers keyed by configured
+                server name. Shape: ``{"server": {"headers": {...}}}``. Never
+                persisted by the server; use a fresh value for each run/resume.
 
         Returns:
             A :class:`RunResponse` containing the assistant response, selected
@@ -259,6 +263,8 @@ class PyAgentClient:
         }
         if generation is not None:
             payload["generation"] = generation
+        if mcp_auth is not None:
+            payload["mcp_auth"] = mcp_auth
         payload = _checkpoint_payload(
             payload, resume_from_run_id, messages, skills)
         self._check_resume_support(resume_from_run_id)
@@ -300,6 +306,7 @@ class PyAgentClient:
         resume_from_run_id: str | None = None,
         include_debug: bool = False,
         generation: dict | None = None,
+        mcp_auth: dict[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream a turn using caller history or an explicit saved checkpoint."""
         payload = {
@@ -312,6 +319,8 @@ class PyAgentClient:
         }
         if generation is not None:
             payload["generation"] = generation
+        if mcp_auth is not None:
+            payload["mcp_auth"] = mcp_auth
         payload = _checkpoint_payload(
             payload, resume_from_run_id, messages, skills)
         self._check_resume_support(resume_from_run_id)
@@ -448,6 +457,7 @@ class PyAgentClient:
         *,
         revision: int | None = None,
         cwd: str | None = None,
+        mcp_auth: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Resolve an agent definition against currently installed resources."""
         query = {
@@ -458,8 +468,9 @@ class PyAgentClient:
         path = self._path_with_name("/agents", name, "/validate")
         if query:
             path += "?" + parse.urlencode(query)
+        payload = {"mcp_auth": mcp_auth} if mcp_auth is not None else {}
         return self._expect_dict(
-            self._request_json("POST", path, {}), "agent validation"
+            self._request_json("POST", path, payload), "agent validation"
         )
 
     def remove_agent(self, name: str) -> dict[str, Any]:
@@ -481,6 +492,7 @@ class PyAgentClient:
         cwd: str | None = None,
         resume_from_run_id: str | None = None,
         generation: dict | None = None,
+        mcp_auth: dict[str, Any] | None = None,
     ) -> AgentRunResponse:
         """Run a named agent, optionally resuming its saved, pinned revision.
 
@@ -495,6 +507,8 @@ class PyAgentClient:
         }
         if generation is not None:
             payload["generation"] = generation
+        if mcp_auth is not None:
+            payload["mcp_auth"] = mcp_auth
         payload = _checkpoint_payload(payload, resume_from_run_id, messages)
         self._check_resume_support(resume_from_run_id)
         data = self._request_json(
@@ -539,6 +553,7 @@ class PyAgentClient:
         resume_from_run_id: str | None = None,
         include_debug: bool = False,
         generation: dict | None = None,
+        mcp_auth: dict[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream one turn from a stored agent-definition revision."""
         payload = {
@@ -549,6 +564,8 @@ class PyAgentClient:
         }
         if generation is not None:
             payload["generation"] = generation
+        if mcp_auth is not None:
+            payload["mcp_auth"] = mcp_auth
         payload = _checkpoint_payload(payload, resume_from_run_id, messages)
         self._check_resume_support(resume_from_run_id)
         path = self._path_with_name("/agents", name, "/run/stream")

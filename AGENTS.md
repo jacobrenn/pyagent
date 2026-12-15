@@ -27,7 +27,7 @@ Core files:
 - `pyagent/tools.py` — tool registry plus built-in tools
 - `pyagent/external_tools.py` — discovery, schema cache, and subprocess execution for user-managed tools under `~/.pyagent/tools/`
 - `pyagent/mcp_config.py` — `~/.pyagent/mcp.json` IO, validation, `${VAR}` expansion, redaction, tool-name mangling for MCP servers
-- `pyagent/mcp_runtime.py` — pooled MCP client sessions (stdio + Streamable HTTP) bridged to sync tool handlers
+- `pyagent/mcp_runtime.py` — pooled static MCP sessions plus isolated per-run HTTP auth scopes bridged to sync tool handlers
 - `pyagent/scaffold.py` + `pyagent/templates/tool_template.py` — `/tools new` scaffolding
 - `pyagent/user_runtime.py` — single source of truth for `~/.pyagent/` paths and runner availability
 - `pyagent/config.py` — environment-driven runtime config and system prompt
@@ -71,7 +71,9 @@ If implementing agent-facing capabilities, prefer:
 - The MCP SDK is imported lazily inside the runtime module; config parsing and the tool registry must not depend on it. The `mcp` package is a core dependency (`mcp>=2.0`).
 - MCP servers run **untrusted code (stdio) or arbitrary endpoints (HTTP) with the user's privileges**. Never add auto-discovery of project-local config, credential forwarding, or any sandbox bypass without explicit design review.
 - MCP tools are namespaced `mcp__<server>__<tool>` (sanitized, ≤64 chars) and registered in the same `ToolRegistry` with origin `mcp`. Precedence is built-in > external > MCP; collisions are reported. Tool allowlists (agent definitions) support globs such as `mcp__github__*`.
-- Sessions are pooled process-wide and keyed by a fingerprint of the expanded config; `Agent`s share them. Connections are established lazily but eagerly at agent construction (pooled across agents). Broken servers are reported per-server and must never break agent construction or other servers.
+- Static-credential sessions are pooled process-wide and keyed by a fingerprint of the expanded config; `Agent`s share them. Connections are established lazily but eagerly at agent construction (pooled across agents). Broken servers are reported per-server and must never break agent construction or other servers.
+- HTTP MCP servers may set `require_per_run_auth: true`. API callers then pass `mcp_auth: {"<server>": {"headers": {...}}}` on each run/resume request (all four execution routes) and optionally on agent validation. `false`/omitted permits per-run headers but falls back to static credentials only when the caller supplies none; rejected user credentials never fall back to defaults. Required-auth servers do not merge static headers. Unknown/disabled/stdio servers are rejected. Per-run sessions are ephemeral, user-isolated, never inserted into the global pool, and closed on every run exit path. Per-user `tools/list` results are honored; named-agent allowlists remain strict against the tools visible to that user.
+- Per-run MCP credentials must never be written to logs, checkpoints, SSE, API responses, validation errors, or disk. Redact exact values from MCP tool output/errors, keep them out of fingerprints/filenames, and use owner-task teardown for ephemeral HTTP sessions so anyio cancel scopes close in the task that opened them. Browser-originated runs stay on static MCP configuration; `PyAgentClient` passes `mcp_auth=` explicitly.
 - `PYAGENT_MCP_ENABLED` (default on), `PYAGENT_MCP_CONNECT_TIMEOUT` (15s), `PYAGENT_MCP_CALL_TIMEOUT` (60s). `/mcp` (TUI), `pyagent mcp ...` (CLI), and the `/mcp` HTTP endpoints manage the same file; `/mcp reload` reconnects and rebuilds the registry.
 - Redaction: API/TUI output masks `env`/`headers` values and URL credentials/query strings. Never log raw MCP config values, and keep `${VAR}` indirection as the documented way to pass secrets.
 - stdio server stderr goes to `~/.pyagent/logs/mcp-<server>-<hash>.log`, never to the TUI or response stdout.

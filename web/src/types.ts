@@ -104,6 +104,7 @@ export interface McpServerEntry {
   name: string;
   transport: string;
   enabled: boolean;
+  require_per_run_auth?: boolean;
   command: string | null;
   args: string[];
   env: Record<string, string>;

@@ -7,6 +7,7 @@ import io
 import os
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
 
@@ -155,6 +156,30 @@ class SessionApiTests(unittest.TestCase):
                 self.assertEqual(checkpoint.metadata["source"], "api")
                 self.assertTrue(self.fixture.clients[-1].closed)
             self.assertEqual(source.last_log_path.read_bytes(), before)
+
+    def test_resume_passes_fresh_mcp_auth_to_restore(self):
+        source = self.source()
+        auth = {"unifi": {"headers": {"Authorization": "Bearer user-token"}}}
+        fake_agent = mock.Mock()
+        restored = SimpleNamespace(
+            agent=fake_agent, definition=None, validation=None,
+            notice=lambda: "restored",
+        )
+        request = ChatRequest(
+            message="continue",
+            resume_from_run_id=source.run_id,
+            mcp_auth=auth,
+        )
+        with mock.patch(
+            "pyagent.resume.restore_session", return_value=restored
+        ) as restore:
+            agent, _extra = _prepare_request_agent(request)
+        self.assertIs(agent, fake_agent)
+        self.assertEqual(
+            restore.call_args.kwargs["mcp_auth"],
+            {"unifi": {"headers": {"Authorization": "Bearer user-token"}}},
+        )
+        self.assertTrue(restore.call_args.kwargs["strict_mcp_auth"])
 
     def test_conflicting_fields_fail_before_execution_including_empty_values(self):
         source = self.source()

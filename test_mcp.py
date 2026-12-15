@@ -197,6 +197,69 @@ class McpConfigTests(unittest.TestCase):
         self.assertEqual(resolved.missing_env, ("MCP_TEST_KEY",))
         self.assertEqual(resolved.env["KEY"], "")
 
+    def test_require_per_run_auth_round_trip_and_validation(self):
+        server = server_from_dict(
+            "web",
+            {
+                "url": "https://example.com/mcp",
+                "require_per_run_auth": True,
+            },
+        )
+        self.assertTrue(server.require_per_run_auth)
+        payload = mcp_config.server_to_dict(server)
+        self.assertTrue(payload["require_per_run_auth"])
+        self.assertTrue(
+            server_from_dict("web", payload).require_per_run_auth)
+
+        with self.assertRaises(McpConfigError):
+            server_from_dict(
+                "web",
+                {"url": "https://example.com/mcp", "require_per_run_auth": "yes"},
+            )
+        with self.assertRaises(McpConfigError):
+            server_from_dict(
+                "local",
+                {"command": "python", "require_per_run_auth": True},
+            )
+        with self.assertRaises(McpConfigError):
+            server_from_dict(
+                "web",
+                {
+                    "url": "https://example.com/mcp?token=static",
+                    "require_per_run_auth": True,
+                },
+            )
+
+    def test_per_run_headers_override_static_before_expansion(self):
+        server = server_from_dict(
+            "web",
+            {
+                "url": "https://example.com/mcp",
+                "headers": {
+                    "Authorization": "Bearer ${STATIC_TOKEN}",
+                    "X-Static": "${STATIC_OTHER}",
+                },
+            },
+        )
+        first = resolve_server(
+            server,
+            environ={"STATIC_OTHER": "other"},
+            header_overrides={"authorization": "Bearer user-one"},
+        )
+        second = resolve_server(
+            server,
+            environ={"STATIC_OTHER": "other"},
+            header_overrides={"authorization": "Bearer user-two"},
+        )
+        self.assertTrue(first.ephemeral)
+        self.assertEqual(first.headers["authorization"], "Bearer user-one")
+        self.assertEqual(first.headers["X-Static"], "other")
+        self.assertEqual(first.missing_env, ())
+        self.assertNotIn("STATIC_TOKEN", first.missing_env)
+        # Credential values must not influence the persistent fingerprint.
+        self.assertEqual(first.fingerprint, second.fingerprint)
+        self.assertNotIn("user-one", first.fingerprint)
+
     def test_fingerprint_changes_with_config(self):
         base = McpServerConfig(name="s", transport="stdio", command="a")
         other = McpServerConfig(name="s", transport="stdio", command="b")
@@ -656,6 +719,24 @@ class McpCliTests(unittest.TestCase):
         code, out = self._run(["mcp", "add", "Bad Name", "--command", "true"])
         self.assertEqual(code, 2)
 
+    def test_require_per_run_auth_flag_round_trip(self):
+        code, out = self._run([
+            "mcp", "add", "unifi", "--url", "https://example.com/mcp",
+            "--require-per-run-auth",
+        ])
+        self.assertEqual(code, 0, out)
+        server = load_mcp_config(user_dir=self.user_dir).get("unifi")
+        self.assertIsNotNone(server)
+        self.assertTrue(server.require_per_run_auth)
+
+        code, out = self._run([
+            "mcp", "update", "unifi", "--no-require-per-run-auth",
+        ])
+        self.assertEqual(code, 0, out)
+        server = load_mcp_config(user_dir=self.user_dir).get("unifi")
+        self.assertIsNotNone(server)
+        self.assertFalse(server.require_per_run_auth)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -708,6 +789,691 @@ class McpHttpTransportTests(_McpTestCase):
             instance.should_exit = True
             thread.join(timeout=5)
 
+
+@unittest.skipUnless(MCP_AVAILABLE, "mcp package not installed")
+class McpPerRunAuthTests(_McpTestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import uvicorn
+            from mcp.server.mcpserver import MCPServer, Context
+            from mcp.types import ListToolsResult
+            globals()["Context"] = Context
+        except ImportError as exc:
+            raise unittest.SkipTest("uvicorn or mcp server extras not available") from exc
+
+        import socket
+        import threading
+        import time
+
+        class UserServer(MCPServer):
+            async def _handle_list_tools(self, ctx, params):
+                tools = await self.list_tools()
+                token = ctx.request.headers.get("authorization", "")
+                if token.startswith("Bearer bad"):
+                    raise RuntimeError("invalid token")
+                if token.startswith("Bearer ben"):
+                    tools = [tool for tool in tools if tool.name == "read"]
+                elif not token.startswith("Bearer "):
+                    tools = []
+                return ListToolsResult(tools=tools)
+
+        cls.user_server_class = UserServer
+        server = UserServer(name="unifi", version="1.0")
+        UserServer.seen_tokens = []
+
+        @server.tool()
+        def read(ctx: Context) -> str:
+            """Read data."""
+            UserServer.seen_tokens.append(
+                ctx.headers.get("authorization", ""))
+            return "read-ok"
+
+        @server.tool()
+        def admin() -> str:
+            """Administer data."""
+            return "admin-ok"
+
+        @server.tool()
+        def whoami(ctx: Context) -> str:
+            """Echo the caller's authorization header."""
+            return str(ctx.headers.get("authorization", ""))
+
+        app = server.streamable_http_app()
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        cls.port = sock.getsockname()[1]
+        sock.close()
+        cls.instance = uvicorn.Server(uvicorn.Config(
+            app, host="127.0.0.1", port=cls.port, log_level="error"))
+        cls.thread = threading.Thread(target=cls.instance.run, daemon=True)
+        cls.thread.start()
+        deadline = time.time() + 15
+        while not cls.instance.started and time.time() < deadline:
+            time.sleep(0.05)
+        if not cls.instance.started:
+            raise unittest.SkipTest("MCP HTTP server did not start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.instance.should_exit = True
+        cls.thread.join(timeout=5)
+
+    def setUp(self):
+        super().setUp()
+        self.url = f"http://127.0.0.1:{self.port}/mcp"
+
+    def configure(self, *, require=True, headers=None):
+        entry = {"url": self.url, "require_per_run_auth": require}
+        if headers:
+            entry["headers"] = headers
+        self.make_config({"unifi": entry})
+
+    def test_per_user_discovery_identity_and_ephemeral_sessions(self):
+        self.configure()
+        manager = get_mcp_manager()
+        ana = manager.open_run_scope(
+            {"unifi": {"headers": {"Authorization": "Bearer ana-token"}}},
+            user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        ben = manager.open_run_scope(
+            {"unifi": {"headers": {"Authorization": "Bearer ben-token"}}},
+            user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        self.addCleanup(ana.close)
+        self.addCleanup(ben.close)
+        try:
+            ana_tools = {spec.name for spec in ana.discovery.specs}
+            ben_tools = {spec.name for spec in ben.discovery.specs}
+            self.assertIn("mcp__unifi__admin", ana_tools)
+            self.assertIn("mcp__unifi__whoami", ana_tools)
+            self.assertEqual(ben_tools, {"mcp__unifi__read"})
+
+            whoami = next(
+                spec.handler for spec in ana.discovery.specs
+                if spec.name == "mcp__unifi__whoami"
+            )
+            read = next(
+                spec.handler for spec in ben.discovery.specs
+                if spec.name == "mcp__unifi__read"
+            )
+            # The token is redacted from tool output before it can reach
+            # model history, SSE, or run logs.
+            self.assertEqual(whoami(), "********")
+            self.assertEqual(read(), "read-ok")
+
+            # Per-user sessions are never inserted into the global pool.
+            for scope in (ana, ben):
+                for entry in scope.entries.values():
+                    self.assertNotIn(entry.fingerprint, manager._sessions)
+        finally:
+            ana.close()
+            ben.close()
+        # Close is idempotent.
+        ana.close()
+        ben.close()
+
+    def test_required_auth_fails_closed_without_static_fallback(self):
+        self.configure(
+            require=True,
+            headers={"Authorization": "Bearer default-token"},
+        )
+        manager = get_mcp_manager()
+        with self.assertRaises(McpConfigError):
+            manager.open_run_scope(
+                {}, user_dir=str(self.user_dir), connect_timeout=10,
+                strict_required=True,
+            )
+        scope = manager.open_run_scope(
+            {}, user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=False,
+        )
+        self.addCleanup(scope.close)
+        self.assertEqual(scope.discovery.specs, [])
+        status = scope.discovery.server_status("unifi")
+        self.assertIsNotNone(status)
+        self.assertEqual(status.status, "error")
+        self.assertIn("requires per-run authentication", status.error)
+        self.assertEqual(manager._sessions, {})
+
+    def test_optional_auth_uses_user_or_default_without_failure_fallback(self):
+        self.configure(
+            require=False,
+            headers={"Authorization": "Bearer ana-token"},
+        )
+        manager = get_mcp_manager()
+
+        default_scope = manager.open_run_scope(
+            {}, user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        self.addCleanup(default_scope.close)
+        self.assertIn(
+            "mcp__unifi__admin",
+            {spec.name for spec in default_scope.discovery.specs},
+        )
+
+        ben_scope = manager.open_run_scope(
+            {"unifi": {"headers": {"Authorization": "Bearer ben-token"}}},
+            user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        self.addCleanup(ben_scope.close)
+        self.assertEqual(
+            {spec.name for spec in ben_scope.discovery.specs},
+            {"mcp__unifi__read"},
+        )
+
+        # A rejected user credential must not fall back to the configured
+        # default credentials.
+        with self.assertRaises(McpConfigError) as caught:
+            manager.open_run_scope(
+                {"unifi": {"headers": {"Authorization": "Bearer bad-token"}}},
+                user_dir=str(self.user_dir), connect_timeout=10,
+                strict_required=True,
+            )
+        self.assertNotIn("bad-token", str(caught.exception))
+
+    def test_scope_auth_shape_can_be_reused_for_reload(self):
+        self.configure()
+        manager = get_mcp_manager()
+        scope = manager.open_run_scope(
+            {"unifi": {"headers": {"Authorization": "Bearer ana-token"}}},
+            user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        self.addCleanup(scope.close)
+        reopened = manager.open_run_scope(
+            scope.auth_overrides,
+            user_dir=str(self.user_dir),
+            connect_timeout=10,
+            strict_required=scope.strict_required,
+        )
+        self.addCleanup(reopened.close)
+        self.assertIn(
+            "mcp__unifi__admin",
+            {spec.name for spec in reopened.discovery.specs},
+        )
+
+    def test_required_auth_does_not_merge_static_headers(self):
+        self.configure(
+            require=True,
+            headers={"Authorization": "Bearer default-token"},
+        )
+        scope = get_mcp_manager().open_run_scope(
+            {"unifi": {"headers": {"X-User": "ana"}}},
+            user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        self.addCleanup(scope.close)
+        # The static Authorization header is not inherited when the server
+        # requires per-run auth, so the MCP server sees no credentials.
+        self.assertEqual(scope.discovery.specs, [])
+
+    def test_auth_overrides_validate_server_and_transport(self):
+        self.configure()
+        manager = get_mcp_manager()
+        with self.assertRaises(McpConfigError):
+            manager.open_run_scope(
+                {"missing": {"headers": {"Authorization": "Bearer x"}}},
+                user_dir=str(self.user_dir), connect_timeout=10,
+            )
+        with self.assertRaises(McpConfigError):
+            manager.open_run_scope(
+                {"unifi": {"headers": {}}},
+                user_dir=str(self.user_dir), connect_timeout=10,
+            )
+        self.make_config({"local": self.fake_server_entry()})
+        with self.assertRaises(McpConfigError):
+            manager.open_run_scope(
+                {"local": {"headers": {"Authorization": "Bearer x"}}},
+                user_dir=str(self.user_dir), connect_timeout=10,
+            )
+
+    def test_api_run_uses_per_user_tools_and_never_logs_tokens(self):
+        self.configure()
+        profiles = Path(self.tmp.name) / "profiles.json"
+        profiles.write_text(json.dumps({
+            "default_profile": "test",
+            "profiles": {
+                "test": {
+                    "provider": "ollama",
+                    "model": "test-model",
+                    "base_url": "http://localhost:11434",
+                }
+            },
+        }))
+        env = {
+            "PYAGENT_USER_DIR": str(self.user_dir),
+            "PYAGENT_MODEL_PROFILES_PATH": str(profiles),
+            "PYAGENT_SYSTEM_PROMPT_PATH": str(Path(self.tmp.name) / "system.txt"),
+            "PYAGENT_USER_TOOLS_ENABLED": "off",
+            "PYAGENT_LOGGING": "on",
+        }
+        ana_token = "ana-secret-token-123"
+        ben_token = "ben-secret-token-456"
+
+        class FakeModel:
+            instances = []
+
+            def __init__(self):
+                self.calls = 0
+                self.seen_tools = []
+                self.profile = None
+                FakeModel.instances.append(self)
+
+            def chat_stream(self, messages, tools=None):
+                self.calls += 1
+                names = [tool["function"]["name"] for tool in (tools or [])]
+                self.seen_tools.append(names)
+                if self.calls == 1:
+                    yield {
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "mcp__unifi__read",
+                                "arguments": {},
+                            },
+                        }]
+                    }
+                else:
+                    yield {"content": "done"}
+
+            def close(self):
+                pass
+
+        def build(profile, **kwargs):
+            model = FakeModel()
+            model.profile = profile
+            return model
+
+        from fastapi.testclient import TestClient
+        from pyagent.api import create_app
+
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+            "pyagent.agent.build_chat_client", side_effect=build
+        ):
+            FakeModel.instances.clear()
+            client = TestClient(create_app())
+            ana_response = client.post("/run", json={
+                "message": "hi",
+                "mcp_auth": {"unifi": {"headers": {
+                    "Authorization": f"Bearer {ana_token}",
+                }}},
+            })
+            ben_response = client.post("/run", json={
+                "message": "hi",
+                "mcp_auth": {"unifi": {"headers": {
+                    "Authorization": f"Bearer {ben_token}",
+                }}},
+            })
+            missing = client.post("/run", json={"message": "hi"})
+
+        self.assertEqual(ana_response.status_code, 200, ana_response.text)
+        self.assertEqual(ben_response.status_code, 200, ben_response.text)
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(len(FakeModel.instances), 2)
+        self.assertIn(
+            "mcp__unifi__admin", FakeModel.instances[0].seen_tools[0])
+        self.assertNotIn(
+            "mcp__unifi__admin", FakeModel.instances[1].seen_tools[0])
+        self.assertIn(
+            "mcp__unifi__read", FakeModel.instances[1].seen_tools[0])
+        for text in (ana_response.text, ben_response.text):
+            self.assertNotIn(ana_token, text)
+            self.assertNotIn(ben_token, text)
+        for log_path in (self.user_dir / "logs").glob("*.jsonl"):
+            text = log_path.read_text()
+            self.assertNotIn(ana_token, text)
+            self.assertNotIn(ben_token, text)
+
+    def test_all_four_run_routes_accept_per_run_auth(self):
+        self.configure()
+        profiles = Path(self.tmp.name) / "profiles.json"
+        profiles.write_text(json.dumps({
+            "default_profile": "test",
+            "profiles": {
+                "test": {
+                    "provider": "ollama",
+                    "model": "test-model",
+                    "base_url": "http://localhost:11434",
+                }
+            },
+        }))
+        from pyagent.agent_definitions import AgentDefinitionStore
+        AgentDefinitionStore(self.user_dir).create({
+            "name": "unifi-bot",
+            "tools": ["mcp__unifi__*"],
+            "workspace": str(self.tmp.name),
+        })
+        env = {
+            "PYAGENT_USER_DIR": str(self.user_dir),
+            "PYAGENT_MODEL_PROFILES_PATH": str(profiles),
+            "PYAGENT_SYSTEM_PROMPT_PATH": str(Path(self.tmp.name) / "system.txt"),
+            "PYAGENT_USER_TOOLS_ENABLED": "off",
+        }
+        token = "route-secret-token-789"
+
+        class FakeModel:
+            def __init__(self):
+                self.profile = None
+
+            def chat_stream(self, messages, tools=None):
+                yield {"content": "done"}
+
+            def close(self):
+                pass
+
+        def build(profile, **kwargs):
+            model = FakeModel()
+            model.profile = profile
+            return model
+
+        from fastapi.testclient import TestClient
+        from pyagent.api import create_app
+
+        auth = {"unifi": {"headers": {"Authorization": f"Bearer {token}"}}}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+            "pyagent.agent.build_chat_client", side_effect=build
+        ):
+            client = TestClient(create_app())
+            for path in (
+                "/run",
+                "/run/stream",
+                "/agents/unifi-bot/run",
+                "/agents/unifi-bot/run/stream",
+            ):
+                with self.subTest(path=path):
+                    response = client.post(path, json={
+                        "message": "hi",
+                        "mcp_auth": auth,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertNotIn(token, response.text)
+
+    def test_mcp_auth_is_independent_of_server_api_key(self):
+        self.configure()
+        profiles = Path(self.tmp.name) / "profiles.json"
+        profiles.write_text(json.dumps({
+            "default_profile": "test",
+            "profiles": {
+                "test": {
+                    "provider": "ollama",
+                    "model": "test-model",
+                    "base_url": "http://localhost:11434",
+                }
+            },
+        }))
+        env = {
+            "PYAGENT_USER_DIR": str(self.user_dir),
+            "PYAGENT_MODEL_PROFILES_PATH": str(profiles),
+            "PYAGENT_SYSTEM_PROMPT_PATH": str(Path(self.tmp.name) / "system.txt"),
+            "PYAGENT_USER_TOOLS_ENABLED": "off",
+            "PYAGENT_SERVER_API_KEY": "server-secret",
+        }
+
+        class FakeModel:
+            def __init__(self):
+                self.profile = None
+
+            def chat_stream(self, messages, tools=None):
+                yield {"content": "done"}
+
+            def close(self):
+                pass
+
+        def build(profile, **kwargs):
+            model = FakeModel()
+            model.profile = profile
+            return model
+
+        from fastapi.testclient import TestClient
+        from pyagent.api import create_app
+
+        body = {
+            "message": "hi",
+            "mcp_auth": {"unifi": {"headers": {
+                "Authorization": "Bearer user-token"}}},
+        }
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+            "pyagent.agent.build_chat_client", side_effect=build
+        ):
+            client = TestClient(create_app())
+            unauthenticated = client.post("/run", json=body)
+            authenticated = client.post(
+                "/run",
+                json=body,
+                headers={"Authorization": "Bearer server-secret"},
+            )
+        self.assertEqual(unauthenticated.status_code, 401)
+        self.assertEqual(authenticated.status_code, 200, authenticated.text)
+
+    def test_concurrent_api_runs_keep_user_identity_isolated(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        self.configure()
+        profiles = Path(self.tmp.name) / "profiles.json"
+        profiles.write_text(json.dumps({
+            "default_profile": "test",
+            "profiles": {
+                "test": {
+                    "provider": "ollama",
+                    "model": "test-model",
+                    "base_url": "http://localhost:11434",
+                }
+            },
+        }))
+        env = {
+            "PYAGENT_USER_DIR": str(self.user_dir),
+            "PYAGENT_MODEL_PROFILES_PATH": str(profiles),
+            "PYAGENT_SYSTEM_PROMPT_PATH": str(Path(self.tmp.name) / "system.txt"),
+            "PYAGENT_USER_TOOLS_ENABLED": "off",
+        }
+        ana_token = "ana-concurrent-token"
+        ben_token = "ben-concurrent-token"
+
+        class FakeModel:
+            def __init__(self):
+                self.calls = 0
+                self.profile = None
+
+            def chat_stream(self, messages, tools=None):
+                self.calls += 1
+                if self.calls == 1:
+                    yield {
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "mcp__unifi__read",
+                                "arguments": {},
+                            },
+                        }]
+                    }
+                else:
+                    yield {"content": "done"}
+
+            def close(self):
+                pass
+
+        def build(profile, **kwargs):
+            model = FakeModel()
+            model.profile = profile
+            return model
+
+        from fastapi.testclient import TestClient
+        from pyagent.api import create_app
+
+        UserServer = type(self).user_server_class
+        barrier = threading.Barrier(2)
+
+        def run_as(token):
+            client = TestClient(create_app())
+            barrier.wait(timeout=10)
+            return client.post("/run", json={
+                "message": "hi",
+                "mcp_auth": {"unifi": {"headers": {
+                    "Authorization": f"Bearer {token}",
+                }}},
+            })
+
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+            "pyagent.agent.build_chat_client", side_effect=build
+        ):
+            UserServer.seen_tokens.clear()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ana_future = pool.submit(run_as, ana_token)
+                ben_future = pool.submit(run_as, ben_token)
+                ana_response = ana_future.result(timeout=30)
+                ben_response = ben_future.result(timeout=30)
+
+        self.assertEqual(ana_response.status_code, 200, ana_response.text)
+        self.assertEqual(ben_response.status_code, 200, ben_response.text)
+        self.assertEqual(
+            set(UserServer.seen_tokens),
+            {f"Bearer {ana_token}", f"Bearer {ben_token}"},
+        )
+        for response in (ana_response, ben_response):
+            self.assertNotIn(ana_token, response.text)
+            self.assertNotIn(ben_token, response.text)
+
+    def test_named_agent_uses_per_user_tool_visibility(self):
+        self.configure()
+        profiles = Path(self.tmp.name) / "profiles.json"
+        profiles.write_text(json.dumps({
+            "default_profile": "test",
+            "profiles": {
+                "test": {
+                    "provider": "ollama",
+                    "model": "test-model",
+                    "base_url": "http://localhost:11434",
+                }
+            },
+        }))
+        from pyagent.agent_definitions import (
+            AgentDefinitionError,
+            AgentDefinitionStore,
+            build_agent_from_definition,
+        )
+        from pyagent.config import AppConfig
+
+        store = AgentDefinitionStore(self.user_dir)
+        store.create({
+            "name": "unifi-bot",
+            "tools": ["mcp__unifi__*"],
+            "workspace": str(self.tmp.name),
+        })
+        store.create({
+            "name": "admin-bot",
+            "tools": ["mcp__unifi__admin"],
+            "workspace": str(self.tmp.name),
+        })
+        config = AppConfig(
+            user_dir=str(self.user_dir),
+            model_profiles_path=str(profiles),
+            system_prompt_path=str(Path(self.tmp.name) / "system.txt"),
+            mcp_connect_timeout=10.0,
+        )
+        ana_auth = {"unifi": {"headers": {
+            "Authorization": "Bearer ana-token"}}}
+        ben_auth = {"unifi": {"headers": {
+            "Authorization": "Bearer ben-token"}}}
+
+        ana, _definition, ana_validation = build_agent_from_definition(
+            "unifi-bot", config=config, mcp_auth=ana_auth,
+            strict_mcp_auth=True)
+        try:
+            self.assertTrue(ana_validation.valid, ana_validation.errors)
+            self.assertIn("mcp__unifi__admin", ana.tool_registry.names())
+        finally:
+            ana.close()
+
+        ben, _definition, ben_validation = build_agent_from_definition(
+            "unifi-bot", config=config, mcp_auth=ben_auth,
+            strict_mcp_auth=True)
+        try:
+            self.assertTrue(ben_validation.valid, ben_validation.errors)
+            self.assertEqual(
+                set(ben.tool_registry.names()), {"mcp__unifi__read"})
+        finally:
+            ben.close()
+
+        with self.assertRaises(AgentDefinitionError):
+            build_agent_from_definition(
+                "admin-bot", config=config, mcp_auth=ben_auth,
+                strict_mcp_auth=True)
+
+    def test_agent_validation_endpoint_uses_per_user_auth(self):
+        self.configure()
+        profiles = Path(self.tmp.name) / "profiles.json"
+        profiles.write_text(json.dumps({
+            "default_profile": "test",
+            "profiles": {
+                "test": {
+                    "provider": "ollama",
+                    "model": "test-model",
+                    "base_url": "http://localhost:11434",
+                }
+            },
+        }))
+        from pyagent.agent_definitions import AgentDefinitionStore
+        AgentDefinitionStore(self.user_dir).create({
+            "name": "unifi-bot",
+            "tools": ["mcp__unifi__*"],
+            "workspace": str(self.tmp.name),
+        })
+        env = {
+            "PYAGENT_USER_DIR": str(self.user_dir),
+            "PYAGENT_MODEL_PROFILES_PATH": str(profiles),
+            "PYAGENT_SYSTEM_PROMPT_PATH": str(Path(self.tmp.name) / "system.txt"),
+            "PYAGENT_USER_TOOLS_ENABLED": "off",
+        }
+        from fastapi.testclient import TestClient
+        from pyagent.api import create_app
+
+        with mock.patch.dict(os.environ, env, clear=True):
+            client = TestClient(create_app())
+            ana = client.post("/agents/unifi-bot/validate", json={
+                "mcp_auth": {"unifi": {"headers": {
+                    "Authorization": "Bearer ana-token"}}},
+            })
+            ben = client.post("/agents/unifi-bot/validate", json={
+                "mcp_auth": {"unifi": {"headers": {
+                    "Authorization": "Bearer ben-token"}}},
+            })
+        self.assertEqual(ana.status_code, 200, ana.text)
+        self.assertEqual(ben.status_code, 200, ben.text)
+        self.assertTrue(ana.json()["valid"], ana.text)
+        self.assertTrue(ben.json()["valid"], ben.text)
+        self.assertIn("mcp__unifi__admin", ana.json()["resolved"]["tools"])
+        self.assertEqual(
+            ben.json()["resolved"]["tools"], ["mcp__unifi__read"])
+
+    def test_validation_errors_do_not_echo_mcp_secrets(self):
+        self.configure()
+        from fastapi.testclient import TestClient
+        from pyagent.api import create_app
+
+        with mock.patch.dict(os.environ, {
+            "PYAGENT_USER_DIR": str(self.user_dir),
+        }):
+            client = TestClient(create_app())
+            response = client.post("/run", json={
+                "message": "hi",
+                "mcp_auth": {
+                    "unifi": {
+                        "headers": {
+                            "Authorization": {"nested": "super-secret-value"},
+                        }
+                    }
+                },
+            })
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("super-secret-value", response.text)
 
 @unittest.skipUnless(MCP_AVAILABLE, "mcp package not installed")
 class McpAgentDefinitionValidationTests(unittest.TestCase):
