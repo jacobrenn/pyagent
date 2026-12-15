@@ -2114,9 +2114,33 @@ Quick smoke test:
 python -m unittest -v
 ```
 
-For non-trivial changes, run:
+For non-trivial Python changes, run the complete compile and test checks:
 
 ```bash
-python -m py_compile pyagent/*.py test_agent.py test_run_logging.py test_sessions.py test_session_api.py
+python -m py_compile pyagent/*.py test*.py
 python -m unittest -v
 ```
+
+For browser UI changes, also run:
+
+```bash
+cd web
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+`npm run build` refreshes the tracked production assets under `pyagent/webui/dist/`. Commit those assets with the frontend source change.
+
+### Continuous integration
+
+GitHub Actions runs on pull requests, pushes to `main`, and manual dispatch:
+
+- Python compile checks and the full `unittest` suite on Python 3.10, 3.11, and 3.12.
+- Browser typecheck, tests, production build, and a check that the committed `pyagent/webui/dist/` assets are current.
+- sdist/wheel builds, wheel metadata/content checks, and an installed-wheel CLI/client smoke test in a Python-only environment.
+
+CI is validation only. It does not publish packages, create release tags, or change the version in `pyproject.toml`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for change/review guidance and [RELEASING.md](RELEASING.md) for the manual release checklist.

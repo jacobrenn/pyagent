@@ -22,6 +22,7 @@ The repository has an explicit compatibility-first stabilization policy:
 - [STABILITY.md](STABILITY.md) defines public contracts, pre-1.0 versioning, deprecation, schema compatibility, and the future 1.0 release gate.
 - [SECURITY.md](SECURITY.md) defines the local-first, single-user trust model and private reporting process.
 - [CHANGELOG.md](CHANGELOG.md) records user-facing changes under `Unreleased`.
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md) define PR validation and the manual release process. CI must never publish packages, create tags, or change the version.
 
 Do not change the stable core or public contracts as an incidental refactor. Internal implementation details may evolve behind those contracts. Version 1.0.0 is a future milestone, not part of the current stabilization work.
 
@@ -54,7 +55,7 @@ Core files:
 - `pyagent/project_context.py` — loads always-on `AGENTS.md` instructions into the system prompt and wires the available-skills catalog
 - `pyagent/skills.py` — Agent Skills (https://agentskills.io) support: `SKILL.md` discovery, lenient frontmatter parsing, `<available_skills>` catalog rendering, and `SkillSession` backing the built-in `activate_skill` tool (activation state, dedup, resource listing)
 - `examples/tools/search_hf_datasets.py` — reference UV-script tool users can copy into `~/.pyagent/tools/`
-- `test_agent.py` + `test_run_logging.py` + `test_sessions.py` + `test_session_api.py` + `test_mcp.py` + `test_cli.py` + `test_generation.py` — unit and integration tests
+- `test_agent.py` + `test_run_logging.py` + `test_sessions.py` + `test_session_api.py` + `test_mcp.py` + `test_cli.py` + `test_generation.py` + `test_skills.py` + `test_compaction.py` — unit and integration tests
 
 ## Development priorities
 
@@ -205,11 +206,23 @@ If you change this behavior:
 For any non-trivial change, run:
 
 ```bash
-python -m py_compile pyagent/*.py test_agent.py test_run_logging.py test_sessions.py test_session_api.py test_mcp.py test_cli.py test_generation.py test_skills.py
+python -m py_compile pyagent/*.py test*.py
 python -m unittest -v
 ```
 
 If you change only a subset of files, still prefer running the full test suite unless the user explicitly wants a minimal pass.
+
+For frontend changes, also run:
+
+```bash
+cd web
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+Commit the refreshed `pyagent/webui/dist/` assets with frontend changes. GitHub Actions runs the Python matrix, frontend checks, and a clean distribution/install smoke test on pull requests and pushes to `main`; it never publishes packages, creates tags, or changes the package version.
 
 ## Documentation requirements
 
