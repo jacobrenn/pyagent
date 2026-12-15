@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - "3.10"
+          - "3.11"
+          - "3.12"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.txt
+
+      - name: Install package and API test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[api]'
+
+      - name: Compile Python sources and tests
+        run: python -m py_compile pyagent/*.py test*.py
+
+      - name: Run Python tests
+        run: python -m unittest -v
+
+  web:
+    name: Browser UI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck frontend
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Test frontend
+        working-directory: web
+        run: npm test
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
+
+      - name: Verify packaged browser assets are current
+        run: |
+          if [ -n "$(git status --porcelain -- pyagent/webui/dist)" ]; then
+            git status --short -- pyagent/webui/dist
+            echo "::error::pyagent/webui/dist is stale. Run 'cd web && npm run build' and commit the result."
+            exit 1
+          fi
+
+  package:
+    name: Distribution smoke test
+    runs-on: ubuntu-latest
+    needs:
+      - python
+      - web
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build
+          python -m build
+
+      - name: Verify wheel version and browser assets
+        run: |
+          python - <<'PY'
+          from email.parser import Parser
+          from pathlib import Path
+          import re
+          import tomllib
+          import zipfile
+
+          with Path("pyproject.toml").open("rb") as handle:
+              expected_version = tomllib.load(handle)["project"]["version"]
+
+          wheels = list(Path("dist").glob("*.whl"))
+          if len(wheels) != 1:
+              raise SystemExit(f"Expected one wheel, found: {wheels}")
+
+          with zipfile.ZipFile(wheels[0]) as wheel:
+              names = set(wheel.namelist())
+              metadata_name = next(
+                  name for name in names
+                  if name.endswith(".dist-info/METADATA")
+              )
+              metadata = Parser().parsestr(
+                  wheel.read(metadata_name).decode("utf-8")
+              )
+              actual_version = metadata["Version"]
+              if actual_version != expected_version:
+                  raise SystemExit(
+                      f"Wheel version {actual_version!r} does not match "
+                      f"pyproject.toml version {expected_version!r}"
+                  )
+
+              requirements = metadata.get_all("Requires-Dist") or []
+              if not any(
+                  re.match(r"^\s*httpx(?![A-Za-z0-9_.-])", item, re.IGNORECASE)
+                  for item in requirements
+              ):
+                  raise SystemExit(
+                      "Wheel does not declare its direct httpx dependency"
+                  )
+
+              required = {"pyagent/webui/dist/index.html"}
+              missing = required - names
+              assets = {
+                  name for name in names
+                  if name.startswith("pyagent/webui/dist/assets/")
+                  and not name.endswith("/")
+              }
+              if missing or not assets:
+                  raise SystemExit(
+                      f"Missing packaged browser assets: {sorted(missing)}; "
+                      f"asset count: {len(assets)}"
+                  )
+
+          print(
+              f"Verified wheel version {expected_version}, direct httpx "
+              f"dependency, and {len(assets)} packaged browser assets."
+          )
+          PY
+
+      - name: Install wheel without Node.js and smoke test CLI
+        run: |
+          python -m venv "$RUNNER_TEMP/pyagent-wheel-smoke"
+          "$RUNNER_TEMP/pyagent-wheel-smoke/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/pyagent-wheel-smoke/bin/pyagent" version --json
+          "$RUNNER_TEMP/pyagent-wheel-smoke/bin/python" -c "from pyagent import PyAgentClient, PyAgentClientError, RunResponse, AgentRunResponse; print('Installed client imports succeeded')"

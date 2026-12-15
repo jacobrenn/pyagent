@@ -12,6 +12,7 @@ dependencies = [
   "textual",
   "textual-serve",
   "requests",
+  "httpx",
   "pydantic",
   "tabulate",
   "pydantic-core>=2.46.4",

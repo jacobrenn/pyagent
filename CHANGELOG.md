@@ -12,10 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Added `ARCHITECTURE.md`, `STABILITY.md`, and `SECURITY.md` to define the stable core, public compatibility surfaces, deployment trust model, and private vulnerability-reporting process.
 - Added this curated changelog with recent release backfill.
+- Added GitHub Actions validation for Python 3.10–3.12, browser typecheck/tests/build, packaged browser assets, sdist/wheel builds, and an installed-wheel CLI/client smoke test.
 
 ### Changed
 
 - Linked the README and repository agent instructions to the architecture, stability, security, and changelog policies. No runtime behavior changed.
+- Made the complete Python test suite and frontend checks the canonical local validation commands. CI remains validation-only: it does not publish packages, create tags, or change the version.
+
+### Fixed
+
+- Declared the direct `httpx` runtime dependency so a clean wheel install can start the CLI even when no other package happens to install `httpx` transitively.
 
 ## [0.18.4] - 2026-12-15
 
