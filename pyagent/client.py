@@ -114,6 +114,12 @@ class PyAgentClient:
         headers: Optional default headers to merge into every request.  These
             are useful for reverse proxies or authentication layers placed in
             front of the PyAgent API.
+        api_key: Optional key for a ``pyagent serve`` process started with
+            ``PYAGENT_SERVER_API_KEY``. It is sent as an ``Authorization:
+            Bearer`` header on every request. This is explicit rather than
+            read from the environment so a key is never sent to an unintended
+            server. When both ``headers`` and ``api_key`` are supplied,
+            ``api_key`` sets the Authorization header.
     """
 
     def __init__(
@@ -122,6 +128,7 @@ class PyAgentClient:
         *,
         timeout: float = 60.0,
         headers: dict[str, str] | None = None,
+        api_key: str | None = None,
     ) -> None:
         """Initialize a PyAgent API client.
 
@@ -130,10 +137,19 @@ class PyAgentClient:
                 without a trailing slash.
             timeout: Maximum number of seconds to wait for a server response.
             headers: Headers to include on all JSON and multipart requests.
+            api_key: Optional server API key. A non-empty value is sent as a
+                bearer token and takes precedence over an Authorization header
+                supplied in ``headers``.
         """
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.headers = dict(headers or {})
+        if api_key:
+            self.headers = {
+                key: value for key, value in self.headers.items()
+                if key.lower() != "authorization"
+            }
+            self.headers["Authorization"] = f"Bearer {api_key}"
 
     def health(self) -> dict[str, str]:
         """Return the server health payload.

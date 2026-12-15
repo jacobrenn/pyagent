@@ -274,6 +274,123 @@ class AgentDefinitionStoreTests(unittest.TestCase):
                 agent.client.close()
 
 
+class ServerApiKeyTests(unittest.TestCase):
+    def test_unset_and_empty_key_leave_server_open(self) -> None:
+        from pyagent.api import create_app
+
+        for env in ({}, {"PYAGENT_SERVER_API_KEY": ""}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                client = TestClient(create_app())
+                self.assertEqual(client.get("/version").status_code, 200)
+                # Authentication is disabled, so request validation runs.
+                self.assertEqual(
+                    client.post("/run", json={}).status_code, 422)
+
+    def test_ui_health_and_docs_are_public_when_key_is_required(self) -> None:
+        from pyagent.api import create_app
+        from pyagent.webui import ASSETS_DIR
+
+        with mock.patch.dict(os.environ, {"PYAGENT_SERVER_API_KEY": "secret"}):
+            client = TestClient(create_app())
+            public_paths = (
+                "/",
+                "/ui",
+                "/ui/",
+                "/ui/client/route",
+                "/ui/assets",
+                "/health",
+                "/health/",
+                "/docs",
+                "/docs/",
+                "/docs/oauth2-redirect",
+                "/redoc",
+                "/redoc/",
+                "/openapi.json",
+            )
+            for path in public_paths:
+                with self.subTest(path=path):
+                    response = client.get(path, follow_redirects=False)
+                    self.assertNotEqual(response.status_code, 401)
+
+            scripts = sorted(ASSETS_DIR.glob("*.js"))
+            if scripts:
+                response = client.get(f"/ui/assets/{scripts[0].name}")
+                self.assertEqual(response.status_code, 200)
+
+    def test_api_routes_require_bearer_key_by_default(self) -> None:
+        from pyagent.api import create_app
+
+        with mock.patch.dict(os.environ, {"PYAGENT_SERVER_API_KEY": "secret"}):
+            client = TestClient(create_app())
+            requests = (
+                ("GET", "/version"),
+                ("GET", "/profiles"),
+                ("GET", "/sessions/capabilities"),
+                ("GET", "/mcp"),
+                ("POST", "/run"),
+                ("GET", "/not-a-real-route"),
+            )
+            for method, path in requests:
+                with self.subTest(path=path):
+                    response = client.request(
+                        method, path, json={
+                            "message": "hi"} if method == "POST" else None
+                    )
+                    self.assertEqual(response.status_code, 401)
+                    self.assertEqual(
+                        response.json(), {"detail": "Missing or invalid API key."})
+                    self.assertTrue(
+                        response.headers["WWW-Authenticate"].startswith("Bearer"))
+
+            # Query-string credentials are deliberately not accepted.
+            self.assertEqual(
+                client.get("/version?api_key=secret").status_code, 401)
+
+    def test_valid_bearer_key_reaches_protected_routes(self) -> None:
+        from pyagent.api import create_app
+
+        with mock.patch.dict(os.environ, {"PYAGENT_SERVER_API_KEY": "secret"}):
+            client = TestClient(create_app())
+            for scheme in ("Bearer", "bearer"):
+                with self.subTest(scheme=scheme):
+                    response = client.get(
+                        "/version",
+                        headers={"Authorization": f"{scheme} secret"},
+                    )
+                    self.assertEqual(response.status_code, 200)
+            response = client.get(
+                "/sessions/capabilities",
+                headers={"Authorization": "Bearer secret"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("resume_supported", response.json())
+
+            for path in ("/run", "/run/stream"):
+                response = client.post(
+                    path, json={}, headers={"Authorization": "Bearer secret"})
+                self.assertEqual(response.status_code, 422)
+
+    def test_bad_credentials_do_not_reach_agent_construction(self) -> None:
+        from pyagent.api import create_app
+
+        with mock.patch.dict(os.environ, {"PYAGENT_SERVER_API_KEY": "secret"}):
+            client = TestClient(create_app())
+            with mock.patch("pyagent.main.build_agent_for_request") as build:
+                for header in (
+                    "Bearer wrong",
+                    "Basic secret",
+                    "Bearer",
+                ):
+                    with self.subTest(header=header):
+                        response = client.post(
+                            "/run",
+                            json={"message": "hi"},
+                            headers={"Authorization": header},
+                        )
+                        self.assertEqual(response.status_code, 401)
+                build.assert_not_called()
+
+
 class ApiTests(unittest.TestCase):
     def test_health_endpoint_returns_ok(self) -> None:
         from pyagent.api import create_app
@@ -3106,7 +3223,8 @@ class LlmClientTests(unittest.TestCase):
         fake_sdk_client = FakeOpenAIClient(
             stream=[
                 make_chunk(reasoning="Consider "),
-                make_chunk(reasoning="the options.", reasoning_field="reasoning"),
+                make_chunk(reasoning="the options.",
+                           reasoning_field="reasoning"),
                 make_chunk(content="Answer"),
             ]
         )
@@ -5116,7 +5234,10 @@ class ClientTests(unittest.TestCase):
             return_value=_FakeUrlOpenResponse(payload),
         ) as mock_urlopen:
             client = PyAgentClient(
-                "http://127.0.0.1:8000", headers={"X-Test": "yes"})
+                "http://127.0.0.1:8000",
+                headers={"X-Test": "yes", "authorization": "Bearer other"},
+                api_key="server-secret",
+            )
 
             response = client.run(
                 "Hi",
@@ -5142,6 +5263,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(req.get_method(), "POST")
         self.assertEqual(req.headers["Content-type"], "application/json")
         self.assertEqual(req.headers["X-test"], "yes")
+        self.assertEqual(req.headers["Authorization"], "Bearer server-secret")
         self.assertEqual(
             json.loads(req.data.decode("utf-8")),
             {
@@ -5153,6 +5275,24 @@ class ClientTests(unittest.TestCase):
                 "skills": ["foo.md"],
             },
         )
+
+    def test_multipart_requests_include_api_key(self) -> None:
+        from pyagent.client import PyAgentClient
+
+        with tempfile.TemporaryDirectory() as td:
+            upload = Path(td) / "tool.py"
+            upload.write_text("print('tool')\n", encoding="utf-8")
+            with mock.patch(
+                "pyagent.client.request.urlopen",
+                return_value=_FakeUrlOpenResponse('{"label": "tool.py"}'),
+            ) as mock_urlopen:
+                client = PyAgentClient(
+                    "http://127.0.0.1:8000", api_key="server-secret")
+                client.install_tool(file_path=upload, name="tool.py")
+
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.headers["Authorization"], "Bearer server-secret")
+        self.assertIn("multipart/form-data", req.headers["Content-type"])
 
     def test_stream_run_parses_sse_and_closes_response(self) -> None:
         from pyagent.client import PyAgentClient
@@ -5170,7 +5310,8 @@ class ClientTests(unittest.TestCase):
         with mock.patch(
             "pyagent.client.request.urlopen", return_value=fake_response
         ) as mock_urlopen:
-            client = PyAgentClient("http://127.0.0.1:8000")
+            client = PyAgentClient(
+                "http://127.0.0.1:8000", api_key="server-secret")
             events = list(
                 client.stream_run(
                     "Hi",
@@ -5196,6 +5337,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(req.get_method(), "POST")
         self.assertEqual(req.headers["Accept"], "text/event-stream")
         self.assertEqual(req.headers["Content-type"], "application/json")
+        self.assertEqual(req.headers["Authorization"], "Bearer server-secret")
         self.assertEqual(
             json.loads(req.data.decode("utf-8")),
             {

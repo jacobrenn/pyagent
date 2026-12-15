@@ -4,6 +4,7 @@ import copy
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import secrets
 import shutil
 import tempfile
 import threading
@@ -66,6 +67,7 @@ try:
     from fastapi.responses import (
         FileResponse,
         HTMLResponse,
+        JSONResponse,
         RedirectResponse,
         StreamingResponse,
     )
@@ -478,6 +480,66 @@ class _ParsedInstallRequest:
 
 app = FastAPI(title="PyAgent API")
 _PROFILE_STORE_LOCK = threading.RLock()
+
+SERVER_API_KEY_ENV = "PYAGENT_SERVER_API_KEY"
+_PUBLIC_EXACT_PATHS = frozenset({
+    "/",
+    "/health",
+    "/docs",
+    "/docs/oauth2-redirect",
+    "/redoc",
+    "/openapi.json",
+})
+
+
+def _configured_server_api_key() -> str | None:
+    """Return the configured server key; unset and empty both disable auth."""
+    value = os.environ.get(SERVER_API_KEY_ENV)
+    return value if value else None
+
+
+def _is_public_server_path(path: str) -> bool:
+    """Public UI/docs paths; every other route is protected by default."""
+    normalized = path.rstrip("/") or "/"
+    if normalized in _PUBLIC_EXACT_PATHS:
+        return True
+    return normalized == "/ui" or normalized.startswith("/ui/")
+
+
+def _has_valid_server_api_key(header: str | None, expected: str) -> bool:
+    if not header:
+        return False
+    parts = header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    supplied = parts[1].strip()
+    if not supplied:
+        return False
+    return secrets.compare_digest(
+        supplied.encode("utf-8"), expected.encode("utf-8")
+    )
+
+
+@app.middleware("http")
+async def require_server_api_key(request: Request, call_next):
+    """Gate API requests when PYAGENT_SERVER_API_KEY is configured.
+
+    The static browser shell, its assets, health checks, and API documentation
+    remain public. The shell cannot read server data without calling a
+    protected API route. Unknown paths are denied by default so newly added
+    endpoints cannot accidentally become public.
+    """
+    expected = _configured_server_api_key()
+    if expected is None or _is_public_server_path(request.url.path):
+        return await call_next(request)
+    if _has_valid_server_api_key(request.headers.get("Authorization"), expected):
+        return await call_next(request)
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Missing or invalid API key."},
+        headers={"WWW-Authenticate": 'Bearer realm="pyagent"'},
+    )
+
 
 if _WEB_UI_ASSETS_DIR.is_dir():
     app.mount(

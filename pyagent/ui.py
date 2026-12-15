@@ -1353,7 +1353,8 @@ class PyAgentApp(App):
                         base_url=base_url,
                         api_mode=str(options.get(
                             "api_mode", "chat_completions")),
-                        thinking=normalize_thinking(options.get("thinking", "off")),
+                        thinking=normalize_thinking(
+                            options.get("thinking", "off")),
                         api_key=str(options.get("api_key", "")
                                     ).strip() or None,
                         api_key_env=str(options.get(

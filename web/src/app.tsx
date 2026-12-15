@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { api } from "./api/client";
+import { api, ApiError, onUnauthorized, setServerApiKey } from "./api/client";
 import { AgentsPage } from "./pages/AgentsPage";
 import { ChatPage } from "./pages/ChatPage";
 import { McpPage } from "./pages/McpPage";
@@ -13,6 +13,52 @@ import type {
 } from "./types";
 
 type Page = "chat" | "profiles" | "resources" | "agents" | "mcp";
+type AuthState = "checking" | "required" | "ready";
+
+function AuthGate({
+  busy,
+  error,
+  onSubmit,
+}: {
+  busy: boolean;
+  error: string;
+  onSubmit: (key: string) => void;
+}) {
+  const [key, setKey] = useState("");
+  return (
+    <main className="auth-gate">
+      <form
+        className="auth-card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (key) onSubmit(key);
+        }}
+      >
+        <div className="brand__mark" aria-hidden="true">P</div>
+        <span className="auth-card__eyebrow">Server authentication</span>
+        <h1>Enter API key</h1>
+        <p>
+          This PyAgent server requires its configured API key before it will
+          provide profiles, conversations, tools, or saved checkpoints.
+        </p>
+        <label htmlFor="server-api-key">API key</label>
+        <input
+          id="server-api-key"
+          type="password"
+          value={key}
+          autoComplete="off"
+          autoFocus
+          onInput={(event) => setKey(event.currentTarget.value)}
+        />
+        {error && <div className="form-message form-message--error" role="alert">{error}</div>}
+        <button className="primary-button" type="submit" disabled={busy || !key}>
+          {busy ? "Checking…" : "Unlock"}
+        </button>
+        <small>Held in memory only. Reloading this page clears it.</small>
+      </form>
+    </main>
+  );
+}
 
 function pageFromHash(): Page {
   const route = window.location.hash.split("?", 1)[0];
@@ -40,6 +86,9 @@ export function App() {
     health: "loading",
     version: "…",
   });
+  const [authState, setAuthState] = useState<AuthState>("checking");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
 
   const refreshProfiles = async () => {
     setProfilesLoading(true);
@@ -69,21 +118,76 @@ export function App() {
     }
   };
 
+  const refreshRuntime = async () => {
+    const [health, version] = await Promise.all([api.health(), api.version()]);
+    setRuntime({
+      health: health.status === "ok" ? "online" : "offline",
+      version: version.version,
+    });
+  };
+
+  const loadConfiguration = () =>
+    Promise.all([refreshProfiles(), refreshAgents()]);
+
   useEffect(() => {
+    let cancelled = false;
     const handleHash = () => setPage(pageFromHash());
     window.addEventListener("hashchange", handleHash);
-    void refreshProfiles();
-    void refreshAgents();
-    void Promise.all([api.health(), api.version()])
-      .then(([health, version]) =>
-        setRuntime({
-          health: health.status === "ok" ? "online" : "offline",
-          version: version.version,
-        }),
-      )
-      .catch(() => setRuntime({ health: "offline", version: "unknown" }));
-    return () => window.removeEventListener("hashchange", handleHash);
+    const unsubscribe = onUnauthorized(() => {
+      setServerApiKey(null);
+      setAuthError("");
+      setAuthBusy(false);
+      setAuthState("required");
+    });
+    const bootstrap = async () => {
+      try {
+        await refreshRuntime();
+        if (cancelled) return;
+        setAuthState("ready");
+        void loadConfiguration();
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) {
+          setAuthState("required");
+          return;
+        }
+        // Keep the existing offline behavior for non-auth failures: render
+        // the workspace and surface configuration errors in the normal UI.
+        setRuntime({ health: "offline", version: "unknown" });
+        setAuthState("ready");
+        void loadConfiguration();
+      }
+    };
+    void bootstrap();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      window.removeEventListener("hashchange", handleHash);
+    };
   }, []);
+
+  const unlock = async (key: string) => {
+    setAuthBusy(true);
+    setAuthError("");
+    setServerApiKey(key);
+    try {
+      await refreshRuntime();
+      setAuthState("ready");
+      void loadConfiguration();
+    } catch (error) {
+      setServerApiKey(null);
+      if (error instanceof ApiError && error.status === 401) {
+        setAuthError("Invalid API key.");
+      } else {
+        setAuthError(
+          error instanceof Error ? error.message : "Could not reach the server.",
+        );
+      }
+      setAuthState("required");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const navigate = (nextPage: Page) => {
     window.location.hash = `#/${nextPage}`;
@@ -98,6 +202,13 @@ export function App() {
     });
     navigate("chat");
   };
+
+  if (authState === "checking") {
+    return <main className="auth-gate"><div className="page-loading">Connecting to PyAgent…</div></main>;
+  }
+  if (authState === "required") {
+    return <AuthGate busy={authBusy} error={authError} onSubmit={(key) => void unlock(key)} />;
+  }
 
   return (
     <div class="app-shell">

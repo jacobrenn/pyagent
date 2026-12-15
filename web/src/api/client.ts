@@ -30,6 +30,33 @@ export class ApiError extends Error {
   }
 }
 
+// The server key lives only in this module's memory. A full page reload
+// clears it; it is never written to localStorage, IndexedDB, or the URL.
+let serverApiKey: string | null = null;
+const unauthorizedListeners = new Set<() => void>();
+
+export function setServerApiKey(value: string | null): void {
+  serverApiKey = value ? value : null;
+}
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+function notifyUnauthorized(status: number): void {
+  if (status !== 401) return;
+  for (const listener of [...unauthorizedListeners]) listener();
+}
+
+function requestHeaders(init?: HeadersInit): Headers {
+  const headers = new Headers(init);
+  if (serverApiKey) {
+    headers.set("Authorization", `Bearer ${serverApiKey}`);
+  }
+  return headers;
+}
+
 async function errorMessage(response: Response): Promise<string> {
   const text = await response.text();
   try {
@@ -44,7 +71,7 @@ async function requestJson<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const headers = new Headers(init.headers);
+  const headers = requestHeaders(init.headers);
   headers.set("Accept", "application/json");
   if (
     init.body &&
@@ -54,6 +81,7 @@ async function requestJson<T>(
     headers.set("Content-Type", "application/json");
   }
   const response = await fetch(path, { ...init, headers });
+  if (response.status === 401) notifyUnauthorized(response.status);
   if (!response.ok) {
     throw new ApiError(await errorMessage(response), response.status);
   }
@@ -238,12 +266,13 @@ export const api = {
     const response = await fetch(`/run/stream${query}`, {
       method: "POST",
       signal: options.signal,
-      headers: {
+      headers: requestHeaders({
         Accept: "text/event-stream",
         "Content-Type": "application/json",
-      },
+      }),
       body: JSON.stringify(payload),
     });
+    if (response.status === 401) notifyUnauthorized(response.status);
     if (!response.ok) {
       throw new ApiError(await errorMessage(response), response.status);
     }
@@ -272,13 +301,14 @@ export const api = {
       {
         method: "POST",
         signal: options.signal,
-        headers: {
+        headers: requestHeaders({
           Accept: "text/event-stream",
           "Content-Type": "application/json",
-        },
+        }),
         body: JSON.stringify(payload),
       },
     );
+    if (response.status === 401) notifyUnauthorized(response.status);
     if (!response.ok) {
       throw new ApiError(await errorMessage(response), response.status);
     }

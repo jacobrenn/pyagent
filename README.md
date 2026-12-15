@@ -662,12 +662,44 @@ npm run dev
 
 Vite proxies API requests to `http://127.0.0.1:8000`. Production assets are generated with `npm run build` into `pyagent/webui/dist/` and must be rebuilt when frontend sources change.
 
-> **Security:** `pyagent serve` and its browser UI are intended for trusted localhost use. They do not currently provide authentication, workspace-root confinement for arbitrary API runs, or a security boundary around every executable tool/extension. Do not expose the server to an untrusted network or users.
+> **Security:** `pyagent serve` is intended for trusted localhost use by default. It does not provide workspace-root confinement for arbitrary API runs or a security boundary around every executable tool/extension. Set `PYAGENT_SERVER_API_KEY` to require a shared bearer token for API access, but treat that as a lightweight access gate rather than multi-user authentication: it adds no user identity, authorization scopes, TLS, or rate limiting. Do not expose the server to an untrusted network or users without an appropriate TLS/reverse-proxy deployment.
 
 Optional bind overrides:
 
 ```bash
 pyagent serve --host 0.0.0.0 --port 8000
+```
+
+### Optional API key
+
+Set `PYAGENT_SERVER_API_KEY` to a non-empty value to require authentication:
+
+```bash
+PYAGENT_SERVER_API_KEY='choose-a-long-random-secret' pyagent serve
+```
+
+When the variable is unset or empty, authentication is disabled and existing behavior is unchanged. When it is set, every API request except the explicitly public paths below must include:
+
+```text
+Authorization: Bearer <the configured value>
+```
+
+Public paths are:
+
+- `/`, `/ui`, `/ui/`, and other `/ui/...` browser-shell/static-asset paths
+- `/health`
+- `/docs`, `/docs/oauth2-redirect`, `/redoc`, and `/openapi.json`
+
+The browser UI prompts for the key and keeps it in memory only; reloading the page clears it. All other routes, including `/version` and every data/action endpoint, are protected by default. API keys are never accepted as query parameters.
+
+```bash
+curl http://127.0.0.1:8000/version \
+  -H "Authorization: Bearer $PYAGENT_SERVER_API_KEY"
+
+curl -N -X POST http://127.0.0.1:8000/run/stream \
+  -H "Authorization: Bearer $PYAGENT_SERVER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "Summarize README.md", "profile": "local-qwen", "cwd": "."}'
 ```
 
 Endpoints:
@@ -946,6 +978,14 @@ from pyagent.client import PyAgentClient
 
 client = PyAgentClient("http://127.0.0.1:8000")
 
+# When the server was started with PYAGENT_SERVER_API_KEY, pass the key
+# explicitly (the client does not read that environment variable implicitly):
+# import os
+# client = PyAgentClient(
+#     "http://127.0.0.1:8000",
+#     api_key=os.environ["PYAGENT_SERVER_API_KEY"],
+# )
+
 print(client.health())
 
 profiles = client.list_profiles()
@@ -1032,6 +1072,7 @@ Agent-definition management methods return decoded dictionaries. `run_agent()` r
 Client details:
 
 - `PyAgentClient.health()` returns the decoded `/health` JSON payload.
+- `PyAgentClient(..., api_key="...")` sends `Authorization: Bearer ...` on JSON, SSE, and multipart requests. It takes precedence over an `Authorization` value in `headers`; omit `api_key` when server authentication is disabled.
 - `PyAgentClient.is_healthy()` returns `True` or `False` without raising on connection failures.
 - `PyAgentClient.version()` returns the decoded `/version` JSON payload.
 - `PyAgentClient.run(...)` returns a typed `RunResponse` object; `stream_run(...)` yields decoded SSE events.
@@ -1733,7 +1774,7 @@ Saved logs can contain source code, prompts, instructions, and sensitive tool ou
 PYAGENT_SESSION_API=on PYAGENT_LOGGING=on pyagent serve
 ```
 
-`PYAGENT_SESSION_API` accepts the same case-insensitive boolean values as `PYAGENT_LOGGING`. Restart the server after changing its environment. The opt-in is **not authentication or a security boundary**: anyone with access to the enabled server can inspect saved history, and the other tool/resource APIs already require trusted callers. Do not expose this unauthenticated server to untrusted networks or users.
+`PYAGENT_SESSION_API` accepts the same case-insensitive boolean values as `PYAGENT_LOGGING`. Restart the server after changing its environment. The session opt-in is separate from `PYAGENT_SERVER_API_KEY`: when server authentication is disabled, anyone with access to the enabled server can inspect saved history, and the other tool/resource APIs already require trusted callers. When server authentication is enabled, the same bearer token is required for session browsing/resumption as for every other protected API. Do not expose an unauthenticated server to untrusted networks or users.
 
 Read-only endpoints:
 
@@ -1801,6 +1842,7 @@ Compaction is lossy by design. If you log your runs, pre-compaction detail remai
 
 - `PYAGENT_LOGGING` — enable per-run JSONL logs across TUI, CLI, and API; default `off`; accepts `on|off`, `1|0`, `true|false`, `yes|no` (see "Per-run logging")
 - `PYAGENT_SESSION_API` — opt in to sensitive saved-checkpoint HTTP browsing/resumption; default `off`; accepts the same boolean values as `PYAGENT_LOGGING`; independent of whether new runs are logged
+- `PYAGENT_SERVER_API_KEY` — optional shared bearer token for `pyagent serve`; unset or empty disables server authentication. Public paths are limited to the browser UI shell/assets, `/health`, and API documentation; `/version` and all data/action APIs require `Authorization: Bearer <value>` when enabled. This setting does not affect the local TUI, single-shot CLI, or `pyagent web`.
 - `PYAGENT_PROFILE` — default profile name to select
 - `PYAGENT_MODEL_PROFILES_PATH` — path to the JSON profile file, overriding `~/.pyagent/profiles.json`
 - `PYAGENT_SYSTEM_PROMPT_PATH` — path to the system prompt text file, overriding `~/.pyagent/system_prompt.txt`

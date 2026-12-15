@@ -459,11 +459,12 @@ class RunLoggingTests(unittest.TestCase):
             headers={"Authorization": "Bearer header-secret"},
         )
         agent.run_metadata["api_key"] = "metadata-secret"
-        list(agent.run("hi"))
+        with mock.patch.dict(os.environ, {"PYAGENT_SERVER_API_KEY": "server-secret"}):
+            list(agent.run("hi"))
         metadata = records(agent.last_log_path)[0]["attributes"]["metadata"]
         self.assertEqual(metadata["base_url"], "https://example.com/v1")
         text = agent.last_log_path.read_text()
-        for secret in ("url-secret", "query-secret", "fragment-secret", "inline-secret", "header-secret", "metadata-secret"):
+        for secret in ("url-secret", "query-secret", "fragment-secret", "inline-secret", "header-secret", "metadata-secret", "server-secret"):
             self.assertNotIn(secret, text)
         self.assertEqual(safe_endpoint(
             "http://[::1]:8000/v1?token=secret"), "http://[::1]:8000/v1")
