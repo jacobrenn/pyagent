@@ -78,4 +78,20 @@ describe("server API key handling", () => {
 
     unsubscribe();
   });
+
+  it("keeps the server key out of browser storage", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      jsonResponse({ status: "ok" }),
+    ));
+
+    setServerApiKey("memory-only-secret");
+    await api.health();
+
+    expect(values.size).toBe(0);
+  });
 });

@@ -1,0 +1,655 @@
+{
+  "options": [
+    "--cwd",
+    "--generation",
+    "--help",
+    "--json",
+    "--model",
+    "--profile",
+    "--prompt",
+    "--show-thinking",
+    "--skills",
+    "--stream",
+    "--version",
+    "--with-messages",
+    "-h"
+  ],
+  "commands": {
+    "agents": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "chat": {
+          "options": [
+            "--cwd",
+            "--help",
+            "--json",
+            "--revision",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "create": {
+          "options": [
+            "--capability",
+            "--description",
+            "--generation",
+            "--help",
+            "--json",
+            "--label",
+            "--max-iterations",
+            "--model",
+            "--no-tools",
+            "--profile",
+            "--prompt-resource",
+            "--skill",
+            "--tool",
+            "--workspace",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "revisions": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "run": {
+          "options": [
+            "--cwd",
+            "--generation",
+            "--help",
+            "--json",
+            "--revision",
+            "--show-thinking",
+            "--stream",
+            "--with-messages",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "show": {
+          "options": [
+            "--help",
+            "--json",
+            "--revision",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "update": {
+          "options": [
+            "--capability",
+            "--clear-capabilities",
+            "--clear-description",
+            "--clear-generation",
+            "--clear-labels",
+            "--clear-max-iterations",
+            "--clear-model",
+            "--clear-profile",
+            "--clear-prompt",
+            "--clear-skills",
+            "--clear-tools",
+            "--clear-workspace",
+            "--description",
+            "--generation",
+            "--help",
+            "--json",
+            "--label",
+            "--max-iterations",
+            "--model",
+            "--no-tools",
+            "--profile",
+            "--prompt-resource",
+            "--skill",
+            "--tool",
+            "--workspace",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "validate": {
+          "options": [
+            "--cwd",
+            "--help",
+            "--json",
+            "--revision",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "extensions": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "disable": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "enable": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "install": {
+          "options": [
+            "--force",
+            "--help",
+            "--json",
+            "--name",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "new": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "health": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {}
+    },
+    "mcp": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "add": {
+          "options": [
+            "--arg",
+            "--command",
+            "--cwd",
+            "--disabled",
+            "--env",
+            "--force",
+            "--header",
+            "--help",
+            "--json",
+            "--require-per-run-auth",
+            "--test",
+            "--url",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "disable": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "enable": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "--no-connect",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "show": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "test": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "tools": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "update": {
+          "options": [
+            "--arg",
+            "--clear-args",
+            "--clear-cwd",
+            "--clear-env",
+            "--clear-headers",
+            "--command",
+            "--cwd",
+            "--disable",
+            "--enable",
+            "--env",
+            "--header",
+            "--help",
+            "--json",
+            "--no-require-per-run-auth",
+            "--require-per-run-auth",
+            "--url",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "profiles": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "create": {
+          "options": [
+            "--api-key",
+            "--api-key-env",
+            "--api-mode",
+            "--api_key",
+            "--api_key_env",
+            "--api_mode",
+            "--base-url",
+            "--base_url",
+            "--default",
+            "--generation",
+            "--header",
+            "--help",
+            "--httpx-kwargs",
+            "--httpx_kwargs",
+            "--json",
+            "--model",
+            "--name",
+            "--provider",
+            "--thinking",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "default": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "models": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "show": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "update": {
+          "options": [
+            "--api-key",
+            "--api-key-env",
+            "--api-mode",
+            "--api_key",
+            "--api_key_env",
+            "--api_mode",
+            "--base-url",
+            "--base_url",
+            "--clear-api-key",
+            "--clear-api-key-env",
+            "--clear-generation",
+            "--clear-headers",
+            "--clear-httpx-kwargs",
+            "--generation",
+            "--header",
+            "--help",
+            "--httpx-kwargs",
+            "--httpx_kwargs",
+            "--json",
+            "--model",
+            "--provider",
+            "--thinking",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "prompts": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "install": {
+          "options": [
+            "--force",
+            "--help",
+            "--json",
+            "--name",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "show": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "use": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "resume": {
+      "options": [
+        "--cwd",
+        "--generation",
+        "--help",
+        "--json",
+        "--model",
+        "--profile",
+        "--prompt",
+        "--show-thinking",
+        "--stream",
+        "--with-messages",
+        "-h"
+      ],
+      "commands": {}
+    },
+    "serve": {
+      "options": [
+        "--help",
+        "--host",
+        "--port",
+        "-h"
+      ],
+      "commands": {}
+    },
+    "sessions": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "capabilities": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "--limit",
+            "--offset",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "show": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "skills": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "install": {
+          "options": [
+            "--force",
+            "--help",
+            "--json",
+            "--name",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--cwd",
+            "--help",
+            "--json",
+            "--user-only",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "tools": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {
+        "disable": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "enable": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "install": {
+          "options": [
+            "--force",
+            "--help",
+            "--json",
+            "--name",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "list": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "new": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "path": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        },
+        "remove": {
+          "options": [
+            "--help",
+            "--json",
+            "-h"
+          ],
+          "commands": {}
+        }
+      }
+    },
+    "version": {
+      "options": [
+        "--help",
+        "--json",
+        "-h"
+      ],
+      "commands": {}
+    },
+    "web": {
+      "options": [
+        "--help",
+        "--host",
+        "--model",
+        "--port",
+        "--profile",
+        "-h"
+      ],
+      "commands": {}
+    }
+  }
+}

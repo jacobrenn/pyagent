@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "mcpServers": {
+    "docs": {
+      "url": "https://user:url-secret-canary@example.com/mcp?token=query-secret-canary",
+      "headers": {
+        "Authorization": "Bearer mcp-header-secret-canary",
+        "X-Project": "pyagent"
+      },
+      "enabled": true
+    },
+    "local": {
+      "command": "python3",
+      "args": [
+        "server.py"
+      ],
+      "env": {
+        "API_TOKEN": "mcp-env-secret-canary"
+      },
+      "cwd": "/tmp/example-server",
+      "enabled": false
+    }
+  }
+}

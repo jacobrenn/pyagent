@@ -71,4 +71,45 @@ describe("SseParser", () => {
     const parser = new SseParser(() => undefined);
     expect(() => parser.push("event: done\ndata: not-json\n\n")).toThrow();
   });
+
+  it("accepts an error terminal event", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const stream = streamFor([
+      new TextEncoder().encode(
+        'event: error\ndata: {"type":"error","code":"agent_error","message":"failed"}\n\n',
+      ),
+    ]);
+
+    await consumeSse(stream, (event) => events.push(event));
+
+    expect(events).toEqual([
+      { type: "error", code: "agent_error", message: "failed" },
+    ]);
+  });
+
+  it("rejects data after a terminal event", async () => {
+    const stream = streamFor([
+      new TextEncoder().encode(
+        'event: done\ndata: {"type":"done","response":"ok"}\n\n' +
+          'event: content_delta\ndata: {"type":"content_delta","delta":"late"}\n\n',
+      ),
+    ]);
+
+    await expect(consumeSse(stream, () => undefined)).rejects.toThrow(
+      "after its terminal event",
+    );
+  });
+
+  it("preserves unknown additive event fields", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const stream = streamFor([
+      new TextEncoder().encode(
+        'event: done\ndata: {"type":"done","response":"ok","future_field":{"kept":true}}\n\n',
+      ),
+    ]);
+
+    await consumeSse(stream, (event) => events.push(event));
+
+    expect(events[0].future_field).toEqual({ kept: true });
+  });
 });

@@ -1,0 +1,16 @@
+{
+  "name": "example_tool",
+  "description": "Returns a deterministic greeting.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ]
+  },
+  "version": "1"
+}

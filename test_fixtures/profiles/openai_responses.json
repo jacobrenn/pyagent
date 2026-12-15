@@ -1,0 +1,31 @@
+{
+  "default_profile": "remote-responses",
+  "profiles": {
+    "remote-responses": {
+      "provider": "openai",
+      "api_mode": "responses",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1-mini",
+      "api_key": "inline-secret-canary",
+      "api_key_env": "OPENAI_API_KEY",
+      "headers": {
+        "Authorization": "Bearer header-secret-canary",
+        "X-Project": "pyagent-contract"
+      },
+      "httpx_kwargs": {
+        "verify": true,
+        "headers": {
+          "X-Api-Key": "transport-secret-canary"
+        }
+      },
+      "thinking": "high",
+      "generation": {
+        "temperature": 0.2,
+        "max_tokens": -1,
+        "extra": {
+          "service_tier": "default"
+        }
+      }
+    }
+  }
+}

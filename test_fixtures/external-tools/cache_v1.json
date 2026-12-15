@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "entries": {
+    "fixture-key": {
+      "name": "example_tool",
+      "description": "Returns a deterministic greeting.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "version": "1",
+      "script_path": "/tmp/example_tool.py"
+    }
+  }
+}

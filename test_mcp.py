@@ -230,6 +230,24 @@ class McpConfigTests(unittest.TestCase):
                 },
             )
 
+    def test_require_per_run_auth_rejects_url_credentials_and_fragments(self):
+        urls = (
+            "https://user:pass@example.com/mcp",
+            "https://example.com/mcp#access_token=secret",
+            "https://user:pass@example.com/mcp?token=static#fragment",
+        )
+        for url in urls:
+            with self.subTest(url=url), self.assertRaisesRegex(
+                McpConfigError, "credentials, query parameters, or fragments"
+            ):
+                server_from_dict(
+                    "web",
+                    {
+                        "url": url,
+                        "require_per_run_auth": True,
+                    },
+                )
+
     def test_per_run_headers_override_static_before_expansion(self):
         server = server_from_dict(
             "web",

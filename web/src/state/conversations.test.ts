@@ -61,4 +61,27 @@ describe("conversation persistence", () => {
 
     expect((await listConversations()).some((item) => item.id === value.id)).toBe(false);
   });
+
+  it("returns an empty list for malformed fallback storage", async () => {
+    storage.set("pyagent.conversations.v1", "{not-json");
+
+    expect(await listConversations()).toEqual([]);
+
+    storage.delete("pyagent.conversations.v1");
+  });
+
+  it("keeps fallback saves isolated from other conversations", async () => {
+    const first = conversation("fallback-old", "2025-01-01T00:00:00Z");
+    const second = conversation("fallback-new", "2025-01-02T00:00:00Z");
+    createdIds.add(first.id);
+    createdIds.add(second.id);
+
+    await saveConversation(first);
+    await saveConversation(second);
+
+    const stored = (await listConversations()).filter((item) =>
+      createdIds.has(item.id),
+    );
+    expect(stored.map((item) => item.id)).toEqual([second.id, first.id]);
+  });
 });
