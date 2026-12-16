@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Declared the direct `httpx` runtime dependency so a clean wheel install can start the CLI even when no other package happens to install `httpx` transitively.
+- Stopped per-run MCP credential redaction from corrupting tool output when an `mcp_auth` header carries a short non-secret value. A header such as `Workspace-Id: 1` replaced every `1` in tool results with `********`, breaking IDs the model needed for its next call. Header values shorter than 8 characters are no longer redacted; longer values, including bearer tokens with and without their scheme, are redacted as before.
 
 ## [0.18.4] - 2026-12-15
 
