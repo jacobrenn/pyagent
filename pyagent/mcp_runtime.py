@@ -51,18 +51,22 @@ SOURCE_PREFIX = "mcp:"
 
 McpAuthOverrides = Mapping[str, Mapping[str, str]]
 
+# Shorter per-run header values (a numeric workspace id, a flag) also occur in
+# ordinary tool output, so replacing them would corrupt ids, counts, and dates.
+MIN_REDACTED_VALUE_LENGTH = 8
+
 
 def _secret_values(overrides: McpAuthOverrides) -> tuple[str, ...]:
     """Collect literal per-run header values for exact-output redaction."""
     secrets: set[str] = set()
     for headers in overrides.values():
         for value in headers.values():
-            if not isinstance(value, str) or not value:
+            if not isinstance(value, str) or len(value) < MIN_REDACTED_VALUE_LENGTH:
                 continue
             secrets.add(value)
             # Bearer/Basic credentials are often echoed without the scheme.
             scheme, separator, credential = value.partition(" ")
-            if separator and credential:
+            if separator and len(credential) >= MIN_REDACTED_VALUE_LENGTH:
                 secrets.add(credential)
     return tuple(sorted(secrets, key=len, reverse=True))
 
