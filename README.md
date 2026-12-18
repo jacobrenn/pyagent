@@ -1989,7 +1989,7 @@ Extensions are intentionally minimal and one-directional: PyAgent emits events a
 
 ### What an extension can do
 
-- **Handle lifecycle events** — observe or intercept `input`, `before_agent_start`, `turn_start`, `context`, `message_start`, `message_end`, `tool_call` (block or rewrite), `tool_result` (filter or redact), `turn_end`, `agent_end`, `model_select`, `session_start`, `session_shutdown`.
+- **Handle lifecycle events** — observe or intercept `input`, `before_agent_start`, `turn_start`, `context`, `message_start`, `message_end`, `tool_call` (block or rewrite), `tool_result` (filter, redact, or end the run), `turn_end`, `agent_end`, `model_select`, `session_start`, `session_shutdown`.
 - **Inject a skill for one turn** via `ctx.add_skill(key)` — the skill's Markdown (under `~/.pyagent/extensions/<name>/skills/<key>.md`) is appended to the system prompt **for the turn in which it is declared** (when declared at `turn_start`/`before_agent_start`/`input`) or **next turn** (when declared at `turn_end`), and auto-expunged after. The skill is resolved against the *declaring* extension's `skills/` dir, so it is only reachable while that extension is loaded. Lean by default, ephemeral by design. (The legacy `~/.pyagent/skills/extensions/<key>.md` location is still read as a fallback for existing setups.)
 - **Run deterministic logic** — safeguards, argument rewrites, result redaction. All logic lives in the extension file itself; no network, no state external to the turn.
 
@@ -2007,7 +2007,7 @@ Events are emitted synchronously from the agent loop; handlers are called in loa
 | `message_start` | `{message: {role: "assistant"}}` | — |
 | `message_end` | `{message}` | `message` (replace the finalized assistant message) |
 | `tool_call` | `{tool_call_id, name, input}` | `blocked: bool`, `reason`, `input` (mutate arguments) |
-| `tool_result` | `{tool_call_id, name, input, content, details, is_error}` | `content`, `is_error` (filter/redact) |
+| `tool_result` | `{tool_call_id, name, input, content, details, is_error}` | `content`, `is_error` (filter/redact), `end_run: bool` (finish the run after this result) |
 | `turn_end` | `{turn_index, message, message_count, tool_results}` | — |
 | `agent_end` | `{messages}` | — |
 | `model_select` | `{model, previous_model, source}` | — |
@@ -2015,6 +2015,8 @@ Events are emitted synchronously from the agent loop; handlers are called in loa
 | `session_shutdown` | `{reason}` | — |
 
 The `context` event's `messages` is a deep copy (only allocated when a handler exists); mutating it affects only the LLM request, never the stored conversation.
+
+A `tool_result` handler that returns a truthy `end_run` finishes the run after that result, without another model request. Use it when a tool has handed control to a person, such as an approval prompt or a form, and the model must not continue until they answer. The result is saved as usual. Tool calls later in the same assistant message are not executed and do not reach the `tool_call` or `tool_result` handlers; each is answered with `Not run: the run ended after an earlier tool call.` so the conversation stays valid for the next request. Run events still report each of them as a `tool_call` followed by a `tool_result` with `is_error: true`. `turn_end` and `agent_end` still fire, and the run ends with the ordinary `assistant_done` event (`done` over SSE) whose content is whatever the model wrote before the tool call, often an empty string. The run is logged as completed and can be resumed. `end_run` is not a veto field: the last handler to set it wins.
 
 ### Writing an extension
 

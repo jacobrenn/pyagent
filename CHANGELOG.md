@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added this curated changelog with recent release backfill.
 - Added GitHub Actions validation for Python 3.10–3.12, browser typecheck/tests/build, packaged browser assets, sdist/wheel builds, and an installed-wheel CLI/client smoke test.
 - Added contributor, manual release, and pull-request checklist guidance covering compatibility review, security boundaries, validation, and changelog entries.
+- Added an optional `end_run` return field to the `tool_result` extension event. A handler that returns it finishes the run after that tool result without another model request, for tools that hand control to a person (approvals, forms). Later tool calls in the same assistant message are answered as not run, and the run ends with the ordinary `assistant_done`/`done` event. Runs whose handlers do not return `end_run` are unchanged.
 
 ### Changed
 

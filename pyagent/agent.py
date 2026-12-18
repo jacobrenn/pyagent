@@ -43,6 +43,8 @@ from .model_profiles import ModelProfile, ProfileStore, load_profile_store, save
 from .tools import ToolRegistry, create_default_tool_registry
 from .run_logging import RunLog, report_warning
 
+TOOL_CALL_NOT_RUN = "Not run: the run ended after an earlier tool call."
+
 
 class _RunIterator:
     """Own run cleanup even when the underlying generator is never started."""
@@ -893,6 +895,43 @@ class Agent:
         )
         return name, arguments, tool_call_id
 
+    def _skip_tool_calls(
+        self,
+        tool_calls: list[dict[str, Any]],
+        iteration: int,
+        first_index: int,
+    ):
+        """Answer tool calls that will not run because the run is ending.
+
+        Every tool call in an assistant message needs a tool message, or the
+        saved conversation is rejected by the next model request.
+        """
+        for index, tool_call in enumerate(tool_calls, start=first_index):
+            name, arguments, tool_call_id = self._normalize_tool_call(
+                tool_call, iteration, index)
+            self._append_run_message(
+                {
+                    "role": "tool",
+                    "name": name or "<invalid>",
+                    "content": TOOL_CALL_NOT_RUN,
+                    "tool_call_id": tool_call_id,
+                }
+            )
+            if name:
+                yield {
+                    "type": "tool_call",
+                    "tool_call_id": tool_call_id,
+                    "name": name,
+                    "arguments": arguments,
+                }
+            yield {
+                "type": "tool_result",
+                "tool_call_id": tool_call_id,
+                "name": name or "<invalid>",
+                "result": TOOL_CALL_NOT_RUN,
+                "is_error": True,
+            }
+
     def _merge_tool_calls(
         self,
         existing: list[dict[str, Any]],
@@ -1234,6 +1273,7 @@ class Agent:
                     return
 
                 self._record_run_message(assistant_message)
+                end_run = False
                 for index, tool_call in enumerate(full_tool_calls):
                     name, arguments, tool_call_id = self._normalize_tool_call(
                         tool_call,
@@ -1320,6 +1360,7 @@ class Agent:
                     )
                     result = tr_event.get("content", result)
                     is_error = tr_event.get("is_error", is_error)
+                    end_run = bool(tr_event.get("end_run"))
 
                     # Save an executed tool's result before yielding control;
                     # cancellation must not lose evidence of its side effects.
@@ -1353,6 +1394,10 @@ class Agent:
                         "result": result,
                         "is_error": bool(is_error),
                     }
+                    if end_run:
+                        yield from self._skip_tool_calls(
+                            full_tool_calls[index + 1:], iteration, index + 1)
+                        break
 
                 self.bus.emit(
                     "turn_end",
@@ -1364,6 +1409,16 @@ class Agent:
                     },
                     ctx,
                 )
+                if end_run:
+                    # tool_result end_run: finish without another model request.
+                    done_event = {
+                        "type": "assistant_done",
+                        "content": assistant_message["content"],
+                    }
+                    if run_thinking_parts:
+                        done_event["thinking"] = "".join(run_thinking_parts)
+                    yield done_event
+                    return
                 iteration += 1
 
             warning = "Reached maximum iterations without a final answer."
