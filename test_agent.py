@@ -6083,6 +6083,159 @@ class TestAgentLoopWiring(unittest.TestCase):
         tool_msgs = [m for m in agent.messages if m.get("role") == "tool"]
         self.assertIn("[redacted]", tool_msgs[0]["content"])
 
+    def test_tool_result_end_run_skips_the_next_model_call(self):
+        agent = _make_agent([
+            [{"content": "Checking. "},
+             {"tool_calls": [{"id": "c1", "function": {
+                 "name": "list_files", "arguments": {"path": "."}}}]}],
+            [{"content": "must not be requested"}],
+        ])
+        turn_ends: list[dict] = []
+        agent_ends: list[bool] = []
+
+        @agent.bus.on("tool_result", extension="t")
+        def end(payload, ctx):
+            return {"end_run": True}
+
+        @agent.bus.on("turn_end", extension="t")
+        def on_turn_end(payload, ctx):
+            turn_ends.append(payload)
+
+        @agent.bus.on("agent_end", extension="t")
+        def on_agent_end(payload, ctx):
+            agent_ends.append(True)
+
+        events = list(agent.run("list"))
+
+        self.assertEqual(agent.client.calls, 1)
+        self.assertEqual(
+            events[-1], {"type": "assistant_done", "content": "Checking. "})
+        tool_msgs = [m for m in agent.messages if m.get("role") == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in tool_msgs], ["c1"])
+        self.assertFalse(tool_msgs[0]["content"].startswith("Not run"))
+        self.assertEqual(agent.messages[-1]["role"], "tool")
+        self.assertEqual(len(turn_ends), 1)
+        self.assertEqual(
+            [r["name"] for r in turn_ends[0]["tool_results"]], ["list_files"])
+        self.assertEqual(agent_ends, [True])
+
+    def test_tool_result_end_run_answers_later_tool_calls_without_running_them(self):
+        agent = _make_agent([
+            [{"tool_calls": [
+                {"id": "c1", "function": {
+                    "name": "list_files", "arguments": {"path": "."}}},
+                {"id": "c2", "function": {
+                    "name": "list_files", "arguments": {"path": "."}}},
+                {"id": "c3", "function": {"name": "", "arguments": {}}},
+            ]}],
+            [{"content": "must not be requested"}],
+        ])
+        started: list[str] = []
+
+        @agent.bus.on("tool_call", extension="t")
+        def on_call(payload, ctx):
+            started.append(payload["tool_call_id"])
+
+        @agent.bus.on("tool_result", extension="t")
+        def end_on_first(payload, ctx):
+            return {"end_run": payload["tool_call_id"] == "c1"}
+
+        events = list(agent.run("list twice"))
+
+        self.assertEqual(agent.client.calls, 1)
+        self.assertEqual(started, ["c1"])
+        skipped = "Not run: the run ended after an earlier tool call."
+        tool_msgs = [m for m in agent.messages if m.get("role") == "tool"]
+        self.assertEqual(
+            [m["tool_call_id"] for m in tool_msgs], ["c1", "c2", "c3"])
+        self.assertEqual(
+            [m["content"] for m in tool_msgs[1:]], [skipped, skipped])
+        self.assertEqual(
+            [m["name"] for m in tool_msgs], ["list_files", "list_files", "<invalid>"])
+        results = {
+            event["tool_call_id"]: event for event in events
+            if event.get("type") == "tool_result"
+        }
+        self.assertFalse(results["c1"]["is_error"])
+        self.assertEqual(results["c2"]["result"], skipped)
+        self.assertTrue(results["c2"]["is_error"])
+        self.assertTrue(results["c3"]["is_error"])
+        self.assertEqual(
+            [event["tool_call_id"] for event in events
+             if event.get("type") == "tool_call"],
+            ["c1", "c2"],
+        )
+        self.assertEqual(events[-1], {"type": "assistant_done", "content": ""})
+
+    def test_run_after_end_run_sends_a_complete_conversation(self):
+        agent = _make_agent([
+            [{"tool_calls": [
+                {"id": "c1", "function": {
+                    "name": "list_files", "arguments": {"path": "."}}},
+                {"id": "c2", "function": {
+                    "name": "list_files", "arguments": {"path": "."}}},
+            ]}],
+            [{"content": "Carrying on."}],
+        ])
+        ending = [True]
+
+        @agent.bus.on("tool_result", extension="t")
+        def end_once(payload, ctx):
+            return {"end_run": ending[0]}
+
+        list(agent.run("list"))
+        ending[0] = False
+        events = list(agent.run("go on"))
+
+        self.assertEqual(agent.client.calls, 2)
+        sent = agent.client.seen_messages[1]
+        asked = [call["id"] for message in sent
+                 for call in message.get("tool_calls", [])]
+        answered = [message["tool_call_id"] for message in sent
+                    if message.get("role") == "tool"]
+        self.assertEqual(asked, ["c1", "c2"])
+        self.assertEqual(answered, ["c1", "c2"])
+        self.assertEqual(sent[-1], {"role": "user", "content": "go on"})
+        self.assertEqual(
+            events[-1], {"type": "assistant_done", "content": "Carrying on."})
+
+    def test_tool_result_without_end_run_continues_the_run(self):
+        for answer in (None, {}, {"end_run": False}, {"content": "changed"}):
+            with self.subTest(answer=answer):
+                agent = _make_agent([
+                    [{"tool_calls": [{"id": "c1", "function": {
+                        "name": "list_files", "arguments": {"path": "."}}}]}],
+                    [{"content": "done"}],
+                ])
+
+                @agent.bus.on("tool_result", extension="t")
+                def passthrough(payload, ctx, answer=answer):
+                    return answer
+
+                events = list(agent.run("list"))
+
+                self.assertEqual(agent.client.calls, 2)
+                self.assertEqual(
+                    events[-1], {"type": "assistant_done", "content": "done"})
+
+    def test_tool_result_end_run_keeps_thinking_on_the_final_event(self):
+        agent = _make_agent([
+            [{"thinking": "Ask first."},
+             {"tool_calls": [{"id": "c1", "function": {
+                 "name": "list_files", "arguments": {"path": "."}}}]}],
+        ])
+
+        @agent.bus.on("tool_result", extension="t")
+        def end(payload, ctx):
+            return {"end_run": True}
+
+        events = list(agent.run("list"))
+
+        self.assertEqual(
+            events[-1],
+            {"type": "assistant_done", "content": "", "thinking": "Ask first."},
+        )
+
     def test_tool_events_include_call_id_and_error_state(self):
         agent = _make_agent([
             [{"tool_calls": [{"id": "c1", "function": {

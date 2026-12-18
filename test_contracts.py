@@ -212,6 +212,75 @@ class ApiContractTests(unittest.TestCase):
             self.assertFalse(client.run("Hi").log_saved)
 
 
+class ExtensionContractTests(unittest.TestCase):
+    def agent(self, handler):
+        from pyagent.agent import Agent
+        from pyagent.config import AppConfig
+        from pyagent.tools import ToolRegistry, ToolSpec
+
+        class Client:
+            calls = 0
+
+            def chat_stream(self, messages, tools=None):
+                Client.calls += 1
+                if Client.calls == 1:
+                    yield {"tool_calls": [
+                        {"id": "c1", "function": {"name": "ask", "arguments": {}}}]}
+                else:
+                    yield {"content": "after the tool"}
+
+            def close(self):
+                pass
+
+        ask = ToolSpec("ask", "Ask the user.", {
+                       "type": "object", "properties": {}}, lambda: "asked")
+        agent = Agent(config=AppConfig(max_iterations=3),
+                      tool_registry=ToolRegistry([ask]))
+        agent.client = Client()
+        agent.bus.on("tool_result", handler)
+        return agent, Client
+
+    def test_tool_result_return_fields_keep_their_meaning(self):
+        agent, client = self.agent(
+            lambda payload, ctx: {"content": "rewritten", "is_error": True})
+
+        events = list(agent.run("Hi"))
+
+        result = next(e for e in events if e["type"] == "tool_result")
+        self.assertEqual(result["result"], "rewritten")
+        self.assertTrue(result["is_error"])
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(
+            events[-1], {"type": "assistant_done", "content": "after the tool"})
+
+    def test_tool_result_end_run_ends_with_the_ordinary_terminal_events(self):
+        import asyncio
+
+        from pyagent.streaming import stream_agent_sse
+        from test_support import decode_sse_frames
+
+        agent, client = self.agent(lambda payload, ctx: {"end_run": True})
+        events = list(agent.run("Hi"))
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(events[-1], {"type": "assistant_done", "content": ""})
+
+        agent, client = self.agent(lambda payload, ctx: {"end_run": True})
+
+        async def collect():
+            return [frame async for frame in stream_agent_sse(
+                agent, "Hi", start_data={},
+                completion_data=lambda response: {"response": response},
+            )]
+
+        stream, _comments = decode_sse_frames(asyncio.run(collect()))
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(
+            [event["type"] for event in stream],
+            ["start", "assistant_start", "tool_call", "tool_result", "done"],
+        )
+        self.assertEqual(stream[-1]["response"], "")
+
+
 class FormatFixtureTests(unittest.TestCase):
     def test_profile_fixture_round_trip_and_secret_safe_view(self):
         from pyagent.model_profiles import load_profile_store

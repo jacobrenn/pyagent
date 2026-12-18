@@ -137,6 +137,40 @@ class RunLoggingTests(unittest.TestCase):
         self.assertIsNone(agent._run_log)
         self.assertIsNone(agent._active_run_generator)
 
+    def test_run_ended_by_a_tool_result_is_a_completed_resumable_checkpoint(self):
+        from pyagent.session_store import SessionStore
+
+        def call(call_id):
+            return {"id": call_id, "function": {"name": "ask", "arguments": {}}}
+
+        ask = ToolSpec("ask", "Ask the user.", {
+                       "type": "object", "properties": {}}, lambda: "asked")
+        agent = Agent(config=AppConfig.from_env(),
+                      tool_registry=ToolRegistry([ask]), workspace=self.root)
+        self.addCleanup(agent.close)
+        agent.client.streams = iter(
+            [[{"tool_calls": [call("c1"), call("c2")]}]])
+        agent.bus.on("tool_result", lambda payload, ctx: {"end_run": True})
+
+        list(agent.run("Hi"))
+
+        log = records(agent.last_log_path)
+        self.assertEqual(log[-1]["type"], "run_end")
+        self.assertEqual(log[-1]["attributes"]["outcome"], "completed")
+        self.assertEqual(log[-1]["attributes"]["response"], "")
+        self.assertEqual(log[-1]["attributes"]["messages"], agent.messages)
+        self.assertEqual(
+            [r["attributes"]["event"]["tool_call_id"]
+             for r in log if r["type"] == "tool_result"],
+            ["c1", "c2"],
+        )
+        saved = SessionStore(self.root / "user").load(agent.run_id)
+        self.assertTrue(saved.resumable)
+        self.assertEqual(
+            [m["content"] for m in saved.messages if m["role"] == "tool"],
+            ["asked", "Not run: the run ended after an earlier tool call."],
+        )
+
     def test_thinking_is_logged_without_entering_model_history(self):
         agent = self.agent(
             [[
