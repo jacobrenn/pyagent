@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.18.5] - 2026-12-21
+
 ### Added
 
 - Added `ARCHITECTURE.md`, `STABILITY.md`, and `SECURITY.md` to define the stable core, public compatibility surfaces, deployment trust model, and private vulnerability-reporting process.
@@ -23,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Declared the direct `httpx` runtime dependency so a clean wheel install can start the CLI even when no other package happens to install `httpx` transitively.
-- Stopped per-run MCP credential redaction from corrupting tool output when an `mcp_auth` header carries a short non-secret value. A header such as `Workspace-Id: 1` replaced every `1` in tool results with `********`, breaking IDs the model needed for its next call. Header values shorter than 8 characters are no longer redacted; longer values, including bearer tokens with and without their scheme, are redacted as before.
+- Improved per-run MCP credential redaction for `mcp_auth` headers sent to MCP endpoints so short, non-secret values no longer corrupt tool output. Previously, a header such as `Workspace-Id: 1` replaced every `1` in tool results with `********`, breaking IDs the model needed for its next call. Header values shorter than 8 characters are no longer redacted; longer values, including bearer tokens with and without their scheme, are still redacted.
 
 ## [0.18.4] - 2026-12-15
 
