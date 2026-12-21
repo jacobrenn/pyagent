@@ -1485,7 +1485,7 @@ Semantics:
 - With `require_per_run_auth: false` or omitted, per-run headers are optional; static credentials are used only when the caller supplies none. If supplied user credentials are rejected, the run fails rather than retrying as the default account.
 - Each run gets its own ephemeral MCP session(s), so tool discovery and permissions can differ per user. Ana may see every tool while Ben sees only a read-only subset. Per-user sessions never enter the process-wide pool used for static credentials.
 - The caller controls the token lifetime. PyAgent does not refresh it; an expired token fails subsequent MCP operations.
-- Credentials are never intentionally written to run logs, checkpoints, SSE events, API responses, or disk. MCP tool output and errors are redacted for the supplied values before they reach model history or logs.
+- Credentials are never intentionally written to run logs, checkpoints, SSE events, API responses, or disk. MCP tool output and errors are redacted for the supplied values before they reach model history or logs. Values shorter than 8 characters are not redacted, because text that short (a numeric workspace or tenant ID, for example) also appears in ordinary tool output and replacing it would corrupt IDs, counts, and dates; do not send a credential that short.
 - The browser UI remains on the static MCP configuration; per-run auth is for server-to-server API callers. Browser runs against a `require_per_run_auth` server will not be able to use that server's tools.
 
 ### Managing MCP servers from the CLI

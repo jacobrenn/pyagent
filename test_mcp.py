@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from pyagent import mcp_config
+from pyagent import mcp_runtime
 from pyagent.mcp_config import (
     McpConfigError,
     McpServerConfig,
@@ -808,6 +809,41 @@ class McpHttpTransportTests(_McpTestCase):
             thread.join(timeout=5)
 
 
+class McpPerRunRedactionTests(unittest.TestCase):
+    def secrets(self, headers):
+        return mcp_runtime._secret_values({"unifi": headers})
+
+    def test_values_below_the_minimum_length_are_not_secrets(self):
+        short = "1" * (mcp_runtime.MIN_REDACTED_VALUE_LENGTH - 1)
+        self.assertEqual(
+            self.secrets({"Workspace-Id": "1", "X-Tenant": short}), ())
+
+    def test_values_at_the_minimum_length_are_secrets(self):
+        value = "a" * mcp_runtime.MIN_REDACTED_VALUE_LENGTH
+        self.assertEqual(self.secrets({"X-Api-Key": value}), (value,))
+
+    def test_credential_is_also_redacted_without_its_scheme(self):
+        self.assertEqual(
+            self.secrets({"Authorization": "Bearer ana-token"}),
+            ("Bearer ana-token", "ana-token"),
+        )
+
+    def test_short_credential_is_redacted_only_with_its_scheme(self):
+        self.assertEqual(
+            self.secrets({"Authorization": "Bearer abc"}), ("Bearer abc",))
+
+    def test_redaction_leaves_text_matching_short_values_intact(self):
+        secrets = self.secrets({
+            "Authorization": "Bearer ana-token",
+            "Workspace-Id": "1",
+        })
+        self.assertEqual(
+            mcp_runtime._redact_text(
+                "id 4c281496, 12 items, token ana-token", secrets),
+            "id 4c281496, 12 items, token ********",
+        )
+
+
 @unittest.skipUnless(MCP_AVAILABLE, "mcp package not installed")
 class McpPerRunAuthTests(_McpTestCase):
     @classmethod
@@ -856,6 +892,12 @@ class McpPerRunAuthTests(_McpTestCase):
         def whoami(ctx: Context) -> str:
             """Echo the caller's authorization header."""
             return str(ctx.headers.get("authorization", ""))
+
+        @server.tool()
+        def workflows(ctx: Context) -> str:
+            """List workflow ids and counts for the caller's workspace."""
+            workspace = ctx.headers.get("workspace-id", "")
+            return f"workspace {workspace}: id 4c281496-11aa, 12 items"
 
         app = server.streamable_http_app()
         sock = socket.socket()
@@ -932,6 +974,26 @@ class McpPerRunAuthTests(_McpTestCase):
         # Close is idempotent.
         ana.close()
         ben.close()
+
+    def test_short_per_run_header_values_do_not_corrupt_tool_output(self):
+        self.configure()
+        scope = get_mcp_manager().open_run_scope(
+            {"unifi": {"headers": {
+                "Authorization": "Bearer ana-token",
+                "Workspace-Id": "1",
+            }}},
+            user_dir=str(self.user_dir), connect_timeout=10,
+            strict_required=True,
+        )
+        self.addCleanup(scope.close)
+        handlers = {spec.name: spec.handler for spec in scope.discovery.specs}
+
+        self.assertEqual(
+            handlers["mcp__unifi__workflows"](),
+            "workspace 1: id 4c281496-11aa, 12 items",
+        )
+        # The credential sent in the same run is still redacted.
+        self.assertEqual(handlers["mcp__unifi__whoami"](), "********")
 
     def test_required_auth_fails_closed_without_static_fallback(self):
         self.configure(
