@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.18.7] - 2026-12-23
+
+### Changed
+
+- `PYAGENT_BASH_BLOCKED_SUBSTRINGS` now preserves each configured fragment verbatim instead of trimming leading/trailing whitespace as it did in 0.18.6. Custom policies can therefore retain the same significant boundary spaces as the built-in defaults (`"sudo "`, `" dd "`), avoiding the overbroad bare-`sudo` and bare-`dd` matches fixed for the defaults in 0.18.6. Empty comma-separated entries are still ignored; incidental whitespace after commas is now part of the fragment and should be avoided unless intended. `PYAGENT_BASH_READONLY_PREFIXES` uses the same parser, but read-only prefix matching continues to ignore surrounding whitespace.
+
 ## [0.18.6] - 2026-12-23
 
 ### Fixed

@@ -14,7 +14,7 @@ from .user_runtime import (
 
 
 def _parse_csv_env(value: str) -> tuple[str, ...]:
-    return tuple(item.strip() for item in value.split(",") if item.strip())
+    return tuple(item for item in value.split(",") if item.strip())
 
 
 def _default_profiles_path() -> str:

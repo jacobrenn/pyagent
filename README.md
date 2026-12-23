@@ -1929,8 +1929,8 @@ Compaction is lossy by design. If you log your runs, pre-compaction detail remai
 - `PYAGENT_BASH_READONLY_MODE` — restrict bash to read-only command prefixes
 - `PYAGENT_BASH_TIMEOUT_DEFAULT` — default bash timeout in seconds
 - `PYAGENT_BASH_TIMEOUT_MAX` — maximum bash timeout in seconds; larger per-call timeouts are clamped to this (default `600`)
-- `PYAGENT_BASH_BLOCKED_SUBSTRINGS` — comma-separated dangerous bash fragments to block; when set, it **replaces** the built-in default list (`sudo `, `rm -`, `shutdown`, `reboot`, `mkfs`, ` dd `, `dd if=`) rather than extending it, and each fragment is stripped of leading/trailing whitespace. When unset, the built-in defaults are used verbatim.
-- `PYAGENT_BASH_READONLY_PREFIXES` — comma-separated allowed prefixes in read-only mode; when set, it **replaces** the built-in default list rather than extending it
+- `PYAGENT_BASH_BLOCKED_SUBSTRINGS` — comma-separated dangerous bash fragments to block; when set, it **replaces** the built-in default list (`sudo `, `rm -`, `shutdown`, `reboot`, `mkfs`, ` dd `, `dd if=`) rather than extending it. Fragments are preserved verbatim and empty entries are ignored, so leading/trailing whitespace is significant: use `"sudo "` and `" dd "` to retain the default boundary-space matching, and avoid incidental spaces after commas unless they are intended. When unset, the built-in defaults are used verbatim.
+- `PYAGENT_BASH_READONLY_PREFIXES` — comma-separated allowed prefixes in read-only mode; when set, it **replaces** the built-in default list rather than extending it. Entries are preserved verbatim, but prefix matching ignores their surrounding whitespace.
 - `PYAGENT_USER_TOOLS_ENABLED` — discover and register external tools under `~/.pyagent/tools/`; default `true`
 - `PYAGENT_USER_TOOL_TIMEOUT` — wall-clock timeout in seconds for each external tool invocation; default `60`
 - `PYAGENT_USER_TOOL_DESCRIBE_TIMEOUT` — wall-clock timeout for the `describe` schema fetch; default `10`
