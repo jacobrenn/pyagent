@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.18.6] - 2026-12-23
+
+### Fixed
+
+- Fixed `AppConfig.from_env()` stripping significant leading/trailing whitespace from the built-in `bash_blocked_substrings` defaults when `PYAGENT_BASH_BLOCKED_SUBSTRINGS` is unset. The defaults were round-tripped through the comma-separated parser, which trims each fragment, turning `"sudo "` into `"sudo"` and `" dd "` into `"dd"`. The bare `dd` fragment then blocked any command containing those two letters — including read-only commands such as `grep -n "add_parser" ...` — and the bare `sudo` fragment blocked words such as `sudoers`. The built-in defaults are now used verbatim when the variable is unset; setting `PYAGENT_BASH_BLOCKED_SUBSTRINGS` still replaces the whole list (with each fragment trimmed), as documented. `PYAGENT_BASH_READONLY_PREFIXES` received the same unset-variable treatment for consistency.
+
 ## [0.18.5] - 2026-12-21
 
 ### Added

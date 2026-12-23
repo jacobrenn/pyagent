@@ -3067,6 +3067,50 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.compaction_max_summary_tokens, 512)
         self.assertEqual(config.compaction_model, "cheap-model")
 
+    def test_from_env_preserves_default_bash_blocked_substrings(self) -> None:
+        previous = os.environ.pop("PYAGENT_BASH_BLOCKED_SUBSTRINGS", None)
+        try:
+            config = AppConfig.from_env()
+        finally:
+            if previous is not None:
+                os.environ["PYAGENT_BASH_BLOCKED_SUBSTRINGS"] = previous
+
+        self.assertEqual(
+            config.bash_blocked_substrings,
+            AppConfig().bash_blocked_substrings,
+        )
+        # Significant whitespace in the defaults must survive the env round-trip.
+        self.assertIn(" dd ", config.bash_blocked_substrings)
+        self.assertIn("sudo ", config.bash_blocked_substrings)
+        self.assertNotIn("dd", config.bash_blocked_substrings)
+        self.assertEqual(
+            config.bash_readonly_prefixes,
+            AppConfig().bash_readonly_prefixes,
+        )
+
+    def test_from_env_blocked_substrings_env_override_replaces_defaults(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"PYAGENT_BASH_BLOCKED_SUBSTRINGS": "rm -rf,shutdown"},
+        ):
+            config = AppConfig.from_env()
+
+        self.assertEqual(config.bash_blocked_substrings, ("rm -rf", "shutdown"))
+
+    def test_from_env_default_bash_policy_allows_add_parser_and_blocks_dd(self) -> None:
+        previous = os.environ.pop("PYAGENT_BASH_BLOCKED_SUBSTRINGS", None)
+        try:
+            config = AppConfig.from_env()
+        finally:
+            if previous is not None:
+                os.environ["PYAGENT_BASH_BLOCKED_SUBSTRINGS"] = previous
+
+        allowed = bash("echo add_parser", config=config)
+        blocked = bash("echo dd if=/dev/zero", config=config)
+
+        self.assertIn("exit_code: 0", allowed)
+        self.assertIn("blocked by shell safety policy", blocked)
+
 
 class ExtensionCliTests(unittest.TestCase):
     def _run_cli(self, argv: list[str], user_dir: str) -> str:

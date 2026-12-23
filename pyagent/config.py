@@ -95,6 +95,12 @@ class AppConfig:
     @classmethod
     def from_env(cls) -> "AppConfig":
         defaults = cls()
+        # Comma-separated env overrides replace the default list wholesale.
+        # When the variable is unset, keep the dataclass default verbatim:
+        # round-tripping it through the CSV parser would strip the
+        # significant leading/trailing spaces in fragments such as " dd ".
+        blocked_substrings_env = os.getenv("PYAGENT_BASH_BLOCKED_SUBSTRINGS")
+        readonly_prefixes_env = os.getenv("PYAGENT_BASH_READONLY_PREFIXES")
         return cls(
             session_api_enabled=os.getenv(
                 "PYAGENT_SESSION_API", "off").strip().lower()
@@ -188,17 +194,15 @@ class AppConfig:
                     str(defaults.bash_timeout_max),
                 )
             ),
-            bash_blocked_substrings=_parse_csv_env(
-                os.getenv(
-                    "PYAGENT_BASH_BLOCKED_SUBSTRINGS",
-                    ",".join(defaults.bash_blocked_substrings),
-                )
+            bash_blocked_substrings=(
+                _parse_csv_env(blocked_substrings_env)
+                if blocked_substrings_env is not None
+                else defaults.bash_blocked_substrings
             ),
-            bash_readonly_prefixes=_parse_csv_env(
-                os.getenv(
-                    "PYAGENT_BASH_READONLY_PREFIXES",
-                    ",".join(defaults.bash_readonly_prefixes),
-                )
+            bash_readonly_prefixes=(
+                _parse_csv_env(readonly_prefixes_env)
+                if readonly_prefixes_env is not None
+                else defaults.bash_readonly_prefixes
             ),
             user_dir=os.getenv(USER_DIR_ENV_VAR, defaults.user_dir),
             user_tools_enabled=os.getenv(
